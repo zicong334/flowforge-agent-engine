@@ -154,7 +154,9 @@ def gate_api_e2e() -> Dict[str, Any]:
 
     import httpx
 
-    tmp = tempfile.mkdtemp(prefix="flowforge-api-")
+    runtime_root = ROOT / ".tmp"
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="flowforge-api-", dir=str(runtime_root))
 
     class _TempDir:
         """Cleanup context that tolerates Windows file locks."""

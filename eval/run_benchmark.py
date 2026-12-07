@@ -218,6 +218,7 @@ def aggregate(
     approval_total = approval_ok = 0
     dedupe_total = dedupe_ok = 0
     failure_rows: List[Dict[str, Any]] = []
+    boundary_rows: List[Dict[str, Any]] = []
 
     by_case = {item["case_id"]: item for item in cases}
     for row in results:
@@ -253,6 +254,23 @@ def aggregate(
             dedupe_total += 1
             if row["passed"]:
                 dedupe_ok += 1
+        if row["hard_boundary"] or row["fault_injection"]:
+            expect_block = item.get("expect") or {}
+            boundary_rows.append(
+                {
+                    "case_id": row["case_id"],
+                    "scenario": row["scenario"],
+                    "kind": "hard boundary"
+                    if row["hard_boundary"]
+                    else "fault injection",
+                    "expected_run_status": expect_block.get("run_status"),
+                    "actual_run_status": row["status"],
+                    "phase1_status": row.get("phase1_status"),
+                    "expectation_met": row["passed"],
+                    "compensations": row["compensations"],
+                    "interventions": row["interventions"],
+                }
+            )
         if not row["passed"]:
             failure_rows.append(
                 {
@@ -335,6 +353,7 @@ def aggregate(
         },
         "scenario_stats": scenario_stats,
         "failures": failure_rows,
+        "boundary_cases": boundary_rows,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
     }
 
@@ -346,6 +365,7 @@ def render_report(summary: Dict[str, Any]) -> str:
     lines.append("")
     lines.append(f"- 生成时间 / generated: {summary['generated_at']}")
     lines.append(f"- 评测后端 / provider: {summary['provider']}")
+    lines.append(f"- 运行模式 / mode: {summary.get('mode', 'offline')}")
     lines.append(f"- 用例总数 / cases: **{summary['total']}**")
     lines.append(
         f"- 端到端通过率 / end-to-end pass rate: **{summary['end_to_end_pass_rate'] * 100:.2f}%** "
@@ -437,6 +457,40 @@ def render_report(summary: Dict[str, Any]) -> str:
                 f"{row['status']} | {reason} |"
             )
     lines.append("")
+    lines.append("### 4.1 硬边界用例（引擎必须不能报成功）")
+    lines.append("")
+    hard_rows = [row for row in summary.get("boundary_cases", []) if row["kind"] == "hard boundary"]
+    if not hard_rows:
+        lines.append("本次运行没有硬边界用例。")
+    else:
+        lines.append(
+            "（审批类用例的『期望终态』是审批前的状态，『实际终态』是裁决后的最终状态）"
+        )
+        lines.append("")
+        lines.append("| 用例 | 场景 | 期望终态 | 实际终态 | 裁决前状态 | 判定 | 补偿笔数 | 人工介入 |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for row in hard_rows:
+            lines.append(
+                f"| {row['case_id']} | {row['scenario']} | {row['expected_run_status']} | "
+                f"{row['actual_run_status']} | {row.get('phase1_status') or '-'} | "
+                f"{'符合预期' if row['expectation_met'] else '不符合预期'} | "
+                f"{row['compensations']} | {row['interventions']} |"
+            )
+    lines.append("")
+    lines.append("### 4.2 故障注入用例")
+    lines.append("")
+    fault_rows = [row for row in summary.get("boundary_cases", []) if row["kind"] == "fault injection"]
+    if not fault_rows:
+        lines.append("本次运行没有故障注入用例。")
+    else:
+        lines.append("| 用例 | 场景 | 期望终态 | 实际终态 | 判定 |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for row in fault_rows:
+            lines.append(
+                f"| {row['case_id']} | {row['scenario']} | {row['expected_run_status']} | "
+                f"{row['actual_run_status']} | {'符合预期' if row['expectation_met'] else '不符合预期'} |"
+            )
+    lines.append("")
     lines.append("## 5. 指标口径说明")
     lines.append("")
     lines.append(
@@ -467,12 +521,16 @@ async def amain(args: argparse.Namespace) -> int:
     cases = load_cases(Path(args.cases))
     if args.scenario:
         cases = [c for c in cases if c["scenario"] in args.scenario.split(",")]
-    if args.limit:
+    if args.real_llm:
+        allowed = [item.strip() for item in args.real_llm_scenarios.split(",") if item.strip()]
+        smoke = [case for case in cases if case["scenario"] in allowed]
+        cases = smoke[: args.real_llm_limit]
+    elif args.limit:
         cases = cases[: args.limit]
-    elif args.real_llm:
-        cases = cases[: args.real_llm_limit]
 
     provider_kind = "real" if args.real_llm else "mock"
+    min_pass_rate = args.real_llm_min_pass_rate if args.real_llm else args.min_pass_rate
+    enforce_band = not args.real_llm
     print(f"[benchmark] running {len(cases)} cases with provider={provider_kind}")
     started = time.perf_counter()
     results, engine = await run_benchmark(cases, provider_kind)
@@ -480,12 +538,15 @@ async def amain(args: argparse.Namespace) -> int:
 
     provider_name = getattr(engine.provider, "name", provider_kind)
     summary = aggregate(results, cases, provider_name)
+    summary["mode"] = "real-llm-smoke" if args.real_llm else "offline"
     summary["wall_clock_s"] = round(elapsed, 3)
     summary["case_file"] = args.cases
 
-    REPORT_MD.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_MD.write_text(render_report(summary), encoding="utf-8")
-    SUMMARY_JSON.write_text(
+    report_path = Path(args.report)
+    summary_path = Path(args.summary)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(render_report(summary), encoding="utf-8")
+    summary_path.write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
@@ -495,16 +556,16 @@ async def amain(args: argparse.Namespace) -> int:
         print("[benchmark] failing cases:")
         for row in summary["failures"]:
             print(f"  - {row['case_id']} {row['status']}: {'; '.join(row['failures'])}")
-    print(f"[benchmark] report  -> {REPORT_MD}")
-    print(f"[benchmark] summary -> {SUMMARY_JSON}")
+    print(f"[benchmark] report  -> {report_path}")
+    print(f"[benchmark] summary -> {summary_path}")
 
     band = summary["case_taxonomy"]["hard_boundary_ratio"]
     problems = []
-    if summary["end_to_end_pass_rate"] < args.min_pass_rate:
+    if summary["end_to_end_pass_rate"] < min_pass_rate:
         problems.append(
-            f"pass rate {summary['end_to_end_pass_rate']:.4f} < required {args.min_pass_rate}"
+            f"pass rate {summary['end_to_end_pass_rate']:.4f} < required {min_pass_rate}"
         )
-    if not (HARD_BOUNDARY_BAND[0] <= band <= HARD_BOUNDARY_BAND[1]):
+    if enforce_band and not (HARD_BOUNDARY_BAND[0] <= band <= HARD_BOUNDARY_BAND[1]):
         problems.append(f"hard boundary ratio {band:.4f} outside {HARD_BOUNDARY_BAND}")
     if problems:
         print("[benchmark] FAILED: " + "; ".join(problems))
@@ -516,10 +577,25 @@ async def amain(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="run the FlowForge benchmark")
     parser.add_argument("--cases", default=str(DEFAULT_CASES))
+    parser.add_argument("--report", default=str(REPORT_MD), help="markdown report path")
+    parser.add_argument("--summary", default=str(SUMMARY_JSON), help="json summary path")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--scenario", default="")
     parser.add_argument("--real-llm", action="store_true", help="use the real LLM provider")
-    parser.add_argument("--real-llm-limit", type=int, default=5)
+    parser.add_argument("--real-llm-limit", type=int, default=6)
+    parser.add_argument(
+        "--real-llm-scenarios",
+        default="transient_fault,saga_compensation,approval_idempotency",
+        help="scenarios used by the real model smoke batch (their expectations do not "
+        "depend on the deterministic mock critic)",
+    )
+    parser.add_argument(
+        "--real-llm-min-pass-rate",
+        type=float,
+        default=0.0,
+        help="pass rate gate for the real model smoke batch (the real model is not the "
+        "deterministic mock, so the full offline assertions do not apply)",
+    )
     parser.add_argument("--min-pass-rate", type=float, default=0.95)
     parser.add_argument("--json", action="store_true", help="print the summary as JSON only")
     args = parser.parse_args()

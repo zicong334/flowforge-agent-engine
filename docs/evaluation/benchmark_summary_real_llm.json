@@ -1,0 +1,127 @@
+{
+  "provider": "openai-compatible",
+  "total": 6,
+  "passed": 6,
+  "failed": 0,
+  "end_to_end_pass_rate": 1.0,
+  "system_success_rate": 1.0,
+  "routing_accuracy": 0.0,
+  "routing_cases": 0,
+  "retry_recovery_rate": 1.0,
+  "retry_cases": 6,
+  "retry_exhaustion_detection_rate": 0.0,
+  "retry_exhaustion_cases": 0,
+  "rollback_success_rate": 0.0,
+  "rollback_cases": 0,
+  "compensation_failure_accuracy": 0.0,
+  "compensation_failure_cases": 0,
+  "approval_interception_rate": 0.0,
+  "approval_cases": 0,
+  "idempotency_dedupe_rate": 0.0,
+  "idempotency_cases": 0,
+  "node_duration_ms": {
+    "p50": 178.968,
+    "p95": 2306.041,
+    "mean": 763.097,
+    "samples": 24
+  },
+  "case_duration_ms": {
+    "p50": 3601.475,
+    "p95": 3918.017
+  },
+  "case_taxonomy": {
+    "total": 6,
+    "edge_case": 6,
+    "hard_boundary": 0,
+    "fault_injection": 6,
+    "hard_boundary_ratio": 0.0,
+    "fault_injection_ratio": 1.0,
+    "edge_case_ratio": 1.0,
+    "hard_boundary_band": [
+      0.2,
+      0.25
+    ]
+  },
+  "scenario_stats": {
+    "transient_fault": {
+      "total": 6,
+      "passed": 6,
+      "succeeded": 6,
+      "pass_rate": 1.0,
+      "p95_ms": 3918.017
+    }
+  },
+  "failures": [],
+  "boundary_cases": [
+    {
+      "case_id": "S3-001",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-002",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-003",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-004",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-005",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-006",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    }
+  ],
+  "generated_at": "2026-12-08T03:04:46",
+  "mode": "real-llm-smoke",
+  "wall_clock_s": 18.65,
+  "case_file": ".\\data\\eval\\workflow_cases.jsonl"
+}

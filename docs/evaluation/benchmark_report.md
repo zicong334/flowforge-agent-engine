@@ -1,7 +1,8 @@
 # FlowForge 评测报告 / Benchmark Report
 
-- 生成时间 / generated: 2026-12-08T02:57:33
+- 生成时间 / generated: 2026-12-08T03:06:56
 - 评测后端 / provider: deterministic-mock
+- 运行模式 / mode: offline
 - 用例总数 / cases: **121**
 - 端到端通过率 / end-to-end pass rate: **100.00%** (121/121)
 - 工作流真实成功率 / workflow success rate: **66.94%** （其余用例按设计必须失败、回滚或被审批拦截，因此不存在虚假的 100%）
@@ -17,8 +18,8 @@
 | 补偿失败判定准确率 | 100.00% | 6 |
 | 审批拦截率 | 100.00% | 20 |
 | 幂等去重率 | 100.00% | 8 |
-| 节点耗时 P50 / P95 | 5.989 ms / 27.092 ms | 521 个节点 |
-| 单用例耗时 P50 / P95 | 39.451 ms / 264.357 ms | 121 |
+| 节点耗时 P50 / P95 | 4.905 ms / 38.747 ms | 521 个节点 |
+| 单用例耗时 P50 / P95 | 35.467 ms / 249.113 ms | 121 |
 
 ## 2. 用例构成与硬边界占比
 
@@ -34,16 +35,91 @@
 
 | 场景 | 用例数 | 通过 | 通过率 | 运行成功数 | P95 耗时 |
 | --- | --- | --- | --- | --- | --- |
-| approval_idempotency | 20 | 20 | 100.00% | 16 | 377.652 ms |
-| conditional_routing | 20 | 20 | 100.00% | 20 | 283.718 ms |
-| dag_parallel_critic | 25 | 25 | 100.00% | 25 | 289.684 ms |
-| llm_schema_healing | 16 | 16 | 100.00% | 12 | 284.541 ms |
-| saga_compensation | 20 | 20 | 100.00% | 0 | 264.357 ms |
-| transient_fault | 20 | 20 | 100.00% | 8 | 254.133 ms |
+| approval_idempotency | 20 | 20 | 100.00% | 16 | 324.299 ms |
+| conditional_routing | 20 | 20 | 100.00% | 20 | 271.483 ms |
+| dag_parallel_critic | 25 | 25 | 100.00% | 25 | 258.088 ms |
+| llm_schema_healing | 16 | 16 | 100.00% | 12 | 527.116 ms |
+| saga_compensation | 20 | 20 | 100.00% | 0 | 295.64 ms |
+| transient_fault | 20 | 20 | 100.00% | 8 | 218.719 ms |
 
 ## 4. 失败与边界案例拆解
 
 本次运行没有失败用例。
+
+### 4.1 硬边界用例（引擎必须不能报成功）
+
+（审批类用例的『期望终态』是审批前的状态，『实际终态』是裁决后的最终状态）
+
+| 用例 | 场景 | 期望终态 | 实际终态 | 裁决前状态 | 判定 | 补偿笔数 | 人工介入 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| S3-009 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-010 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-011 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-012 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-013 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-014 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-015 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-016 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-017 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-018 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-019 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-020 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S4-015 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 2 | 1 |
+| S4-016 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 2 | 1 |
+| S4-017 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 2 | 1 |
+| S4-018 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 2 | 1 |
+| S4-019 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 1 | 1 |
+| S4-020 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 1 | 1 |
+| S5-009 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
+| S5-010 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
+| S5-011 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
+| S5-012 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
+| S6-013 | llm_schema_healing | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S6-014 | llm_schema_healing | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S6-015 | llm_schema_healing | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S6-016 | llm_schema_healing | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+
+### 4.2 故障注入用例
+
+| 用例 | 场景 | 期望终态 | 实际终态 | 判定 |
+| --- | --- | --- | --- | --- |
+| S1-008 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S1-014 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S1-020 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S3-001 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S3-002 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S3-003 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S3-004 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S3-005 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S3-006 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S3-007 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S3-008 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S4-001 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-002 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-003 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-004 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-005 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-006 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-007 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-008 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-009 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-010 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-011 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-012 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-013 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-014 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S6-001 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-002 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-003 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-004 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-005 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-006 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-007 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-008 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-009 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-010 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-011 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S6-012 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
 
 ## 5. 指标口径说明
 

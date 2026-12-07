@@ -20,14 +20,14 @@
   "idempotency_dedupe_rate": 1.0,
   "idempotency_cases": 8,
   "node_duration_ms": {
-    "p50": 5.989,
-    "p95": 27.092,
-    "mean": 12.766,
+    "p50": 4.905,
+    "p95": 38.747,
+    "mean": 14.033,
     "samples": 521
   },
   "case_duration_ms": {
-    "p50": 39.451,
-    "p95": 264.357
+    "p50": 35.467,
+    "p95": 249.113
   },
   "case_taxonomy": {
     "total": 121,
@@ -48,46 +48,742 @@
       "passed": 25,
       "succeeded": 25,
       "pass_rate": 1.0,
-      "p95_ms": 289.684
+      "p95_ms": 258.088
     },
     "conditional_routing": {
       "total": 20,
       "passed": 20,
       "succeeded": 20,
       "pass_rate": 1.0,
-      "p95_ms": 283.718
+      "p95_ms": 271.483
     },
     "transient_fault": {
       "total": 20,
       "passed": 20,
       "succeeded": 8,
       "pass_rate": 1.0,
-      "p95_ms": 254.133
+      "p95_ms": 218.719
     },
     "saga_compensation": {
       "total": 20,
       "passed": 20,
       "succeeded": 0,
       "pass_rate": 1.0,
-      "p95_ms": 264.357
+      "p95_ms": 295.64
     },
     "approval_idempotency": {
       "total": 20,
       "passed": 20,
       "succeeded": 16,
       "pass_rate": 1.0,
-      "p95_ms": 377.652
+      "p95_ms": 324.299
     },
     "llm_schema_healing": {
       "total": 16,
       "passed": 16,
       "succeeded": 12,
       "pass_rate": 1.0,
-      "p95_ms": 284.541
+      "p95_ms": 527.116
     }
   },
   "failures": [],
-  "generated_at": "2026-12-08T02:57:33",
-  "wall_clock_s": 8.929,
+  "boundary_cases": [
+    {
+      "case_id": "S1-008",
+      "scenario": "dag_parallel_critic",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 4,
+      "interventions": 0
+    },
+    {
+      "case_id": "S1-014",
+      "scenario": "dag_parallel_critic",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 4,
+      "interventions": 0
+    },
+    {
+      "case_id": "S1-020",
+      "scenario": "dag_parallel_critic",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 4,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-001",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-002",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-003",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-004",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-005",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-006",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-007",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-008",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-009",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-010",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-011",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-012",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-013",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-014",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-015",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-016",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-017",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-018",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-019",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-020",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-001",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-002",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-003",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-004",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-005",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-006",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-007",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-008",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-009",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-010",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-011",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-012",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-013",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-014",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-015",
+      "scenario": "saga_compensation",
+      "kind": "hard boundary",
+      "expected_run_status": "COMPENSATION_FAILED",
+      "actual_run_status": "COMPENSATION_FAILED",
+      "phase1_status": "COMPENSATION_FAILED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 1
+    },
+    {
+      "case_id": "S4-016",
+      "scenario": "saga_compensation",
+      "kind": "hard boundary",
+      "expected_run_status": "COMPENSATION_FAILED",
+      "actual_run_status": "COMPENSATION_FAILED",
+      "phase1_status": "COMPENSATION_FAILED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 1
+    },
+    {
+      "case_id": "S4-017",
+      "scenario": "saga_compensation",
+      "kind": "hard boundary",
+      "expected_run_status": "COMPENSATION_FAILED",
+      "actual_run_status": "COMPENSATION_FAILED",
+      "phase1_status": "COMPENSATION_FAILED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 1
+    },
+    {
+      "case_id": "S4-018",
+      "scenario": "saga_compensation",
+      "kind": "hard boundary",
+      "expected_run_status": "COMPENSATION_FAILED",
+      "actual_run_status": "COMPENSATION_FAILED",
+      "phase1_status": "COMPENSATION_FAILED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 1
+    },
+    {
+      "case_id": "S4-019",
+      "scenario": "saga_compensation",
+      "kind": "hard boundary",
+      "expected_run_status": "COMPENSATION_FAILED",
+      "actual_run_status": "COMPENSATION_FAILED",
+      "phase1_status": "COMPENSATION_FAILED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 1
+    },
+    {
+      "case_id": "S4-020",
+      "scenario": "saga_compensation",
+      "kind": "hard boundary",
+      "expected_run_status": "COMPENSATION_FAILED",
+      "actual_run_status": "COMPENSATION_FAILED",
+      "phase1_status": "COMPENSATION_FAILED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 1
+    },
+    {
+      "case_id": "S5-009",
+      "scenario": "approval_idempotency",
+      "kind": "hard boundary",
+      "expected_run_status": "WAITING_APPROVAL",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "WAITING_APPROVAL",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S5-010",
+      "scenario": "approval_idempotency",
+      "kind": "hard boundary",
+      "expected_run_status": "WAITING_APPROVAL",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "WAITING_APPROVAL",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S5-011",
+      "scenario": "approval_idempotency",
+      "kind": "hard boundary",
+      "expected_run_status": "WAITING_APPROVAL",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "WAITING_APPROVAL",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S5-012",
+      "scenario": "approval_idempotency",
+      "kind": "hard boundary",
+      "expected_run_status": "WAITING_APPROVAL",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "WAITING_APPROVAL",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-001",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-002",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-003",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-004",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-005",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-006",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-007",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-008",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-009",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-010",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-011",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-012",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-013",
+      "scenario": "llm_schema_healing",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-014",
+      "scenario": "llm_schema_healing",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-015",
+      "scenario": "llm_schema_healing",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-016",
+      "scenario": "llm_schema_healing",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    }
+  ],
+  "generated_at": "2026-12-08T03:06:56",
+  "mode": "offline",
+  "wall_clock_s": 9.094,
   "case_file": ".\\data\\eval\\workflow_cases.jsonl"
 }

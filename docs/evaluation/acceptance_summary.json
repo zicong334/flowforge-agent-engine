@@ -2,13 +2,13 @@
   "project": "FlowForge Agent Engine",
   "python": "3.13.15",
   "executable": ".\\.venv\\Scripts\\python.exe",
-  "started_at": "2026-12-08T02:57:39",
-  "duration_s": 31.762,
+  "started_at": "2026-12-08T03:06:47",
+  "duration_s": 30.833,
   "gates": [
     {
       "gate": "schema",
       "status": "passed",
-      "duration_s": 2.014,
+      "duration_s": 1.635,
       "error": null,
       "detail": {
         "tables": [
@@ -27,7 +27,7 @@
     {
       "gate": "pytest",
       "status": "passed",
-      "duration_s": 12.147,
+      "duration_s": 11.527,
       "error": null,
       "detail": {
         "command": ".\\.venv\\Scripts\\python.exe -m pytest tests -q",
@@ -40,7 +40,7 @@
     {
       "gate": "benchmark",
       "status": "passed",
-      "duration_s": 12.181,
+      "duration_s": 12.292,
       "error": null,
       "detail": {
         "command": ".\\.venv\\Scripts\\python.exe -m eval.run_benchmark",
@@ -53,8 +53,8 @@
         "rollback_success_rate": 1.0,
         "idempotency_dedupe_rate": 1.0,
         "approval_interception_rate": 1.0,
-        "node_duration_p50_ms": 5.989,
-        "node_duration_p95_ms": 27.092,
+        "node_duration_p50_ms": 5.291,
+        "node_duration_p95_ms": 41.069,
         "hard_boundary_ratio": 0.2149,
         "report": "docs\\evaluation\\benchmark_report.md"
       }
@@ -62,10 +62,10 @@
     {
       "gate": "api_e2e",
       "status": "passed",
-      "duration_s": 5.418,
+      "duration_s": 5.377,
       "error": null,
       "detail": {
-        "command": ".\\.venv\\Scripts\\python.exe -m uvicorn api.main:app --port 62417",
+        "command": ".\\.venv\\Scripts\\python.exe -m uvicorn api.main:app --port 64838",
         "health": "ok",
         "provider": "deterministic-mock",
         "templates": [
