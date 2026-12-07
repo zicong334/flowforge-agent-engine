@@ -1,0 +1,105 @@
+{
+  "id": "canary_rollout_high_risk",
+  "version": "1.0",
+  "name": "高危灰度放量审批 / High risk canary rollout with approval gate",
+  "description": "计划 -> 预检 -> 开单 -> 5% 灰度 -> Critic 复核 -> 人工审批门禁 -> 生产发布 -> 审计归档",
+  "inputs_schema": {
+    "env": { "type": "string", "default": "prod" },
+    "version": { "type": "string", "default": "v3" },
+    "traffic_percent": { "type": "integer", "default": 5 }
+  },
+  "variables": { "risk": "high" },
+  "nodes": [
+    {
+      "id": "plan",
+      "type": "planner_agent",
+      "description": "拆解高危灰度计划",
+      "config": {
+        "risk_level": "high",
+        "plan_steps": [
+          { "id": "s1", "description": "预检", "target_action": "run_preflight_check" },
+          { "id": "s2", "description": "开单", "target_action": "create_change_ticket" },
+          { "id": "s3", "description": "灰度", "target_action": "update_rollout_config" },
+          { "id": "s4", "description": "发布", "target_action": "trigger_release_webhook" }
+        ]
+      }
+    },
+    {
+      "id": "preflight",
+      "type": "worker_agent",
+      "requires": ["plan"],
+      "description": "预检",
+      "config": {
+        "target_action": "run_preflight_check",
+        "params": { "service": "core-api", "env": "{{ inputs.env }}" }
+      }
+    },
+    {
+      "id": "create_ticket",
+      "type": "action_node",
+      "requires": ["preflight"],
+      "description": "创建变更单",
+      "config": {
+        "action": "create_change_ticket",
+        "params": { "title": "canary {{ inputs.version }}", "owner": "release-manager", "env": "{{ inputs.env }}" }
+      }
+    },
+    {
+      "id": "canary",
+      "type": "action_node",
+      "requires": ["create_ticket"],
+      "description": "灰度到 5% 流量",
+      "config": {
+        "action": "update_rollout_config",
+        "params": {
+          "service": "core-api",
+          "version": "{{ inputs.version }}",
+          "traffic_percent": "{{ inputs.traffic_percent }}"
+        }
+      }
+    },
+    {
+      "id": "review",
+      "type": "critic_agent",
+      "requires": ["canary"],
+      "description": "灰度风险复核",
+      "config": {
+        "score": 0.86,
+        "approved": true,
+        "reasoning": "灰度比例 5%，指标基线平稳"
+      }
+    },
+    {
+      "id": "approval_gate",
+      "type": "approval_gate",
+      "requires": ["review"],
+      "description": "放量前的人工审批门禁",
+      "config": {
+        "action": "trigger_release_webhook",
+        "params": { "service": "core-api", "version": "{{ inputs.version }}" }
+      }
+    },
+    {
+      "id": "release",
+      "type": "action_node",
+      "requires": ["approval_gate"],
+      "description": "审批通过后触发生产发布",
+      "config": {
+        "action": "trigger_release_webhook",
+        "approval_required": false,
+        "params": { "service": "core-api", "version": "{{ inputs.version }}" }
+      }
+    },
+    {
+      "id": "audit",
+      "type": "action_node",
+      "requires": ["release"],
+      "description": "审计归档",
+      "config": {
+        "action": "archive_audit_summary",
+        "params": { "content": "canary {{ inputs.version }} approved and released" }
+      }
+    }
+  ],
+  "edges": []
+}

@@ -1,0 +1,39 @@
+id: example_pipeline
+version: "1.0"
+name: YAML 定义的最小流水线 / Minimal pipeline defined in YAML
+description: 证明同一套 DSL 可以用 YAML 定义：计划 -> Worker 生成动作 -> 执行动作
+inputs_schema:
+  env:
+    type: string
+    default: staging
+variables:
+  lane: yaml-demo
+nodes:
+  - id: plan
+    type: planner_agent
+    description: 拆解最小计划
+    config:
+      risk_level: low
+      plan_steps:
+        - id: s1
+          description: 预检
+          target_action: run_preflight_check
+  - id: worker
+    type: worker_agent
+    requires: [plan]
+    description: 生成动作参数
+    config:
+      target_action: run_preflight_check
+      params:
+        service: core-api
+        env: "{{ inputs.env }}"
+  - id: execute
+    type: action_node
+    requires: [worker]
+    description: 执行预检
+    config:
+      action: run_preflight_check
+      params:
+        service: core-api
+        env: "{{ inputs.env }}"
+edges: []

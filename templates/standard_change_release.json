@@ -1,0 +1,118 @@
+{
+  "id": "standard_change_release",
+  "version": "1.0",
+  "name": "常规变更发布 / Standard change release",
+  "description": "Planner 拆解计划 -> 双路并行预检 -> 开变更单 -> 灰度配置 -> Critic 复核 -> 触发发布 -> 审计归档",
+  "inputs_schema": {
+    "env": { "type": "string", "default": "prod" },
+    "version": { "type": "string", "default": "v2" }
+  },
+  "variables": { "release_window": "nightly", "owner": "sre-oncall" },
+  "nodes": [
+    {
+      "id": "plan",
+      "type": "planner_agent",
+      "description": "拆解发布执行计划并做结构化校验",
+      "config": {
+        "risk_level": "medium",
+        "plan_steps": [
+          { "id": "s1", "description": "并行运行预检", "target_action": "run_preflight_check" },
+          { "id": "s2", "description": "创建变更单", "target_action": "create_change_ticket" },
+          { "id": "s3", "description": "灰度调整流量", "target_action": "update_rollout_config" },
+          { "id": "s4", "description": "触发发布", "target_action": "trigger_release_webhook" }
+        ]
+      }
+    },
+    {
+      "id": "preflight_db",
+      "type": "worker_agent",
+      "requires": ["plan"],
+      "description": "数据库侧预检",
+      "config": {
+        "target_action": "run_preflight_check",
+        "params": { "service": "core-db", "env": "{{ inputs.env }}" }
+      }
+    },
+    {
+      "id": "preflight_api",
+      "type": "worker_agent",
+      "requires": ["plan"],
+      "description": "接口侧预检",
+      "config": {
+        "target_action": "run_preflight_check",
+        "params": { "service": "core-api", "env": "{{ inputs.env }}" }
+      }
+    },
+    {
+      "id": "create_ticket",
+      "type": "action_node",
+      "requires": ["preflight_db", "preflight_api"],
+      "description": "创建变更单",
+      "config": {
+        "action": "create_change_ticket",
+        "params": {
+          "title": "release {{ inputs.version }} to {{ inputs.env }}",
+          "owner": "sre-oncall",
+          "env": "{{ inputs.env }}"
+        }
+      }
+    },
+    {
+      "id": "rollout",
+      "type": "action_node",
+      "requires": ["create_ticket"],
+      "description": "灰度流量调整到 10%",
+      "config": {
+        "action": "update_rollout_config",
+        "params": { "service": "core-api", "version": "{{ inputs.version }}", "traffic_percent": 10 }
+      }
+    },
+    {
+      "id": "review",
+      "type": "critic_agent",
+      "requires": ["rollout"],
+      "description": "发布前复核",
+      "config": {
+        "score": 0.92,
+        "approved": true,
+        "reasoning": "预检通过、变更单齐备、灰度比例在安全区间",
+        "risks": []
+      }
+    },
+    {
+      "id": "release",
+      "type": "action_node",
+      "requires": ["review"],
+      "description": "触发生产发布",
+      "config": {
+        "action": "trigger_release_webhook",
+        "approval_required": false,
+        "params": { "service": "core-api", "version": "{{ inputs.version }}" }
+      }
+    },
+    {
+      "id": "audit",
+      "type": "action_node",
+      "requires": ["release"],
+      "description": "审计归档",
+      "config": {
+        "action": "archive_audit_summary",
+        "params": { "content": "release {{ inputs.version }} completed" }
+      }
+    },
+    {
+      "id": "hold",
+      "type": "action_node",
+      "requires": ["review"],
+      "description": "复核未通过，通知值班人工介入",
+      "config": {
+        "action": "send_oncall_alert",
+        "params": { "message": "release held by critic review", "severity": "sev3" }
+      }
+    }
+  ],
+  "edges": [
+    { "from": "review", "to": "release", "when": "review.approved == true" },
+    { "from": "review", "to": "hold", "when": "review.approved == false" }
+  ]
+}

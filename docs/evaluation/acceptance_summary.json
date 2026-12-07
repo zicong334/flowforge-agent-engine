@@ -1,0 +1,85 @@
+{
+  "project": "FlowForge Agent Engine",
+  "python": "3.13.15",
+  "executable": ".\\.venv\\Scripts\\python.exe",
+  "started_at": "2026-12-08T02:50:46",
+  "duration_s": 37.513,
+  "gates": [
+    {
+      "gate": "schema",
+      "status": "passed",
+      "duration_s": 2.201,
+      "error": null,
+      "detail": {
+        "tables": [
+          "action_ledger",
+          "approvals",
+          "compensation_log",
+          "node_executions",
+          "sqlite_sequence",
+          "workflow_runs"
+        ],
+        "journal_mode": "wal",
+        "busy_timeout_ms": 5000,
+        "required_tables_present": true
+      }
+    },
+    {
+      "gate": "pytest",
+      "status": "passed",
+      "duration_s": 12.016,
+      "error": null,
+      "detail": {
+        "command": ".\\.venv\\Scripts\\python.exe -m pytest tests -q",
+        "returncode": 0,
+        "output_tail": [
+          ".........................................................                [100%]"
+        ]
+      }
+    },
+    {
+      "gate": "benchmark",
+      "status": "passed",
+      "duration_s": 18.044,
+      "error": null,
+      "detail": {
+        "command": ".\\.venv\\Scripts\\python.exe -m eval.run_benchmark",
+        "returncode": 0,
+        "total_cases": 121,
+        "end_to_end_pass_rate": 1.0,
+        "system_success_rate": 0.6694,
+        "routing_accuracy": 1.0,
+        "retry_recovery_rate": 1.0,
+        "rollback_success_rate": 1.0,
+        "idempotency_dedupe_rate": 1.0,
+        "approval_interception_rate": 1.0,
+        "node_duration_p50_ms": 5.32,
+        "node_duration_p95_ms": 42.899,
+        "hard_boundary_ratio": 0.2149,
+        "report": "docs\\evaluation\\benchmark_report.md"
+      }
+    },
+    {
+      "gate": "api_e2e",
+      "status": "passed",
+      "duration_s": 5.249,
+      "error": null,
+      "detail": {
+        "command": ".\\.venv\\Scripts\\python.exe -m uvicorn api.main:app --port 61098",
+        "health": "ok",
+        "provider": "deterministic-mock",
+        "templates": [
+          "auto_rollback_on_failure",
+          "canary_rollout_high_risk",
+          "example_pipeline",
+          "standard_change_release"
+        ],
+        "approved_run_status": "SUCCEEDED",
+        "rejected_run_status": "ROLLED_BACK",
+        "fault_injected_run_status": "ROLLED_BACK",
+        "benchmark_available": true
+      }
+    }
+  ],
+  "passed": true
+}

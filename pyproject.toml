@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flowforge-agent-engine"
+version = "0.1.0"
+description = "FlowForge Agent Engine: multi-agent DAG orchestration, reliable action execution, Saga compensation and human approval gates"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["engine", "llm", "actions", "guards", "api", "eval"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+asyncio_mode = "auto"
+filterwarnings = ["ignore::DeprecationWarning"]
+markers = [
+  "concurrency: exercises real concurrent execution",
+  "slow: long running case",
+]

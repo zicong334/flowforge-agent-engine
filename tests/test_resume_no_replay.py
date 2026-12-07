@@ -1,0 +1,109 @@
+"""Resume must never replay a committed side effect."""
+from __future__ import annotations
+
+from engine.state import NodeStatus, RunStatus
+
+
+def _workflow():
+    return {
+        "id": "resume_case",
+        "nodes": [
+            {"id": "plan", "type": "planner_agent", "config": {"plan_steps": [
+                {"id": "s1", "description": "开单", "target_action": "create_change_ticket"}]}},
+            {
+                "id": "create_ticket",
+                "type": "action_node",
+                "requires": ["plan"],
+                "config": {"action": "create_change_ticket", "params": {"title": "resume"}},
+            },
+            {"id": "approval_gate", "type": "approval_gate", "requires": ["create_ticket"]},
+            {
+                "id": "audit",
+                "type": "action_node",
+                "requires": ["approval_gate"],
+                "config": {"action": "archive_audit_summary", "params": {"content": "done"}},
+            },
+        ],
+        "edges": [],
+    }
+
+
+async def test_resume_after_approval_does_not_replay(engine):
+    result = await engine.runner.start(_workflow(), {})
+    assert result.status is RunStatus.WAITING_APPROVAL
+
+    ledger_before = engine.store.list_actions(result.run_id)
+    effects_before = engine.service.side_effect_count("create_change_ticket")
+
+    pending = [item for item in result.approvals if item["status"] == "PENDING"]
+    assert len(pending) == 1
+
+    result2 = await engine.runner.decide_approval(
+        result.run_id, pending[0]["approval_id"], "APPROVED", actor="tester"
+    )
+    assert result2.status is RunStatus.SUCCEEDED
+
+    ledger_after = [
+        row for row in engine.store.list_actions(result.run_id)
+        if row["action_name"] == "create_change_ticket"
+    ]
+    assert len(ledger_after) == len([
+        row for row in ledger_before if row["action_name"] == "create_change_ticket"
+    ]) == 1
+    assert engine.service.side_effect_count("create_change_ticket") == effects_before == 1
+
+
+async def test_resume_after_crash_reuses_the_ledger(engine):
+    """Simulate a crash between the commit and the node status update."""
+    result = await engine.runner.start(_workflow(), {})
+    assert result.status is RunStatus.WAITING_APPROVAL
+
+    pending = [item for item in result.approvals if item["status"] == "PENDING"]
+    await engine.runner.decide_approval(
+        result.run_id, pending[0]["approval_id"], "APPROVED", actor="tester"
+    )
+    effects_before = engine.service.side_effect_count("create_change_ticket")
+    ledger_before = len(engine.store.list_actions(result.run_id))
+    assert effects_before == 1
+
+    # the process died right after the side effect was committed
+    engine.store.upsert_node(
+        result.run_id,
+        "create_ticket",
+        "action_node",
+        status=NodeStatus.RUNNING,
+        started_at="2026-01-01T00:00:00Z",
+    )
+
+    result2 = await engine.runner.resume(result.run_id)
+    assert engine.service.side_effect_count("create_change_ticket") == effects_before
+    assert len(engine.store.list_actions(result.run_id)) == ledger_before
+    node = engine.store.get_node(result.run_id, "create_ticket")
+    assert node["status"] == NodeStatus.SUCCEEDED.value
+
+
+async def test_resume_of_a_finished_run_is_a_noop(engine):
+    result = await engine.runner.start(_workflow(), {})
+    pending = [item for item in result.approvals if item["status"] == "PENDING"]
+    await engine.runner.decide_approval(
+        result.run_id, pending[0]["approval_id"], "APPROVED", actor="tester"
+    )
+    effects_before = engine.service.side_effect_count()
+    ledger_before = len(engine.store.list_actions(result.run_id))
+
+    result2 = await engine.runner.resume(result.run_id)
+    assert result2.status is RunStatus.SUCCEEDED
+    assert engine.service.side_effect_count() == effects_before
+    assert len(engine.store.list_actions(result.run_id)) == ledger_before
+
+
+async def test_rejected_approval_rolls_back(engine):
+    result = await engine.runner.start(_workflow(), {})
+    assert result.status is RunStatus.WAITING_APPROVAL
+    pending = [item for item in result.approvals if item["status"] == "PENDING"]
+    result2 = await engine.runner.decide_approval(
+        result.run_id, pending[0]["approval_id"], "REJECTED", actor="tester"
+    )
+    assert result2.status is RunStatus.ROLLED_BACK
+    assert engine.service.side_effect_count("create_change_ticket") == 1
+    assert engine.service.side_effect_count("close_change_ticket") == 1

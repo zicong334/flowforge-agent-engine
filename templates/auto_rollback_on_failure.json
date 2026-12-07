@@ -1,0 +1,104 @@
+{
+  "id": "auto_rollback_on_failure",
+  "version": "1.0",
+  "name": "发布异常自动止损回滚 / Automatic stop-loss rollback on release failure",
+  "description": "计划 -> 开单 -> 灰度 -> 发布 -> Critic 判定 -> 正常收尾 或 紧急回滚 + 值班告警（发布动作失败时由 Saga 自动逆序补偿）",
+  "inputs_schema": {
+    "env": { "type": "string", "default": "prod" },
+    "version": { "type": "string", "default": "v4" }
+  },
+  "variables": { "mode": "auto-stop-loss" },
+  "nodes": [
+    {
+      "id": "plan",
+      "type": "planner_agent",
+      "description": "拆解止损预案",
+      "config": {
+        "risk_level": "high",
+        "plan_steps": [
+          { "id": "s1", "description": "开单", "target_action": "create_change_ticket" },
+          { "id": "s2", "description": "灰度", "target_action": "update_rollout_config" },
+          { "id": "s3", "description": "发布", "target_action": "trigger_release_webhook" },
+          { "id": "s4", "description": "回滚", "target_action": "trigger_rollback_webhook" }
+        ]
+      }
+    },
+    {
+      "id": "create_ticket",
+      "type": "action_node",
+      "requires": ["plan"],
+      "description": "创建变更单",
+      "config": {
+        "action": "create_change_ticket",
+        "params": { "title": "stop-loss drill {{ inputs.version }}", "env": "{{ inputs.env }}" }
+      }
+    },
+    {
+      "id": "rollout",
+      "type": "action_node",
+      "requires": ["create_ticket"],
+      "description": "灰度流量调整",
+      "config": {
+        "action": "update_rollout_config",
+        "params": { "service": "core-api", "version": "{{ inputs.version }}", "traffic_percent": 20 }
+      }
+    },
+    {
+      "id": "release",
+      "type": "action_node",
+      "requires": ["rollout"],
+      "description": "触发生产发布（失败时自动进入 Saga 补偿）",
+      "config": {
+        "action": "trigger_release_webhook",
+        "approval_required": false,
+        "params": { "service": "core-api", "version": "{{ inputs.version }}" }
+      }
+    },
+    {
+      "id": "verify",
+      "type": "critic_agent",
+      "requires": ["release"],
+      "description": "灰度指标判定",
+      "config": {
+        "score": 0.41,
+        "approved": false,
+        "reasoning": "错误率超出阈值，需要止损",
+        "risks": ["error_rate_breach"]
+      }
+    },
+    {
+      "id": "emergency_rollback",
+      "type": "action_node",
+      "requires": ["verify"],
+      "description": "紧急回滚",
+      "config": {
+        "action": "trigger_rollback_webhook",
+        "params": { "service": "core-api", "version": "{{ inputs.version }}" }
+      }
+    },
+    {
+      "id": "notify",
+      "type": "action_node",
+      "requires": ["emergency_rollback"],
+      "description": "值班告警（不可逆动作）",
+      "config": {
+        "action": "send_oncall_alert",
+        "params": { "message": "canary failed, rolled back", "severity": "sev1" }
+      }
+    },
+    {
+      "id": "finalize",
+      "type": "action_node",
+      "requires": ["verify"],
+      "description": "正常收尾归档",
+      "config": {
+        "action": "archive_audit_summary",
+        "params": { "content": "release {{ inputs.version }} healthy" }
+      }
+    }
+  ],
+  "edges": [
+    { "from": "verify", "to": "finalize", "when": "verify.approved == true" },
+    { "from": "verify", "to": "emergency_rollback", "when": "verify.approved == false" }
+  ]
+}

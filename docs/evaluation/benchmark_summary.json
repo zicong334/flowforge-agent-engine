@@ -1,0 +1,93 @@
+{
+  "provider": "deterministic-mock",
+  "total": 121,
+  "passed": 121,
+  "failed": 0,
+  "end_to_end_pass_rate": 1.0,
+  "system_success_rate": 0.6694,
+  "routing_accuracy": 1.0,
+  "routing_cases": 45,
+  "retry_recovery_rate": 1.0,
+  "retry_cases": 11,
+  "retry_exhaustion_detection_rate": 1.0,
+  "retry_exhaustion_cases": 6,
+  "rollback_success_rate": 1.0,
+  "rollback_cases": 14,
+  "compensation_failure_accuracy": 1.0,
+  "compensation_failure_cases": 6,
+  "approval_interception_rate": 1.0,
+  "approval_cases": 20,
+  "idempotency_dedupe_rate": 1.0,
+  "idempotency_cases": 8,
+  "node_duration_ms": {
+    "p50": 5.32,
+    "p95": 42.899,
+    "mean": 18.884,
+    "samples": 521
+  },
+  "case_duration_ms": {
+    "p50": 36.604,
+    "p95": 404.505
+  },
+  "case_taxonomy": {
+    "total": 121,
+    "edge_case": 63,
+    "hard_boundary": 26,
+    "fault_injection": 59,
+    "hard_boundary_ratio": 0.2149,
+    "fault_injection_ratio": 0.4876,
+    "edge_case_ratio": 0.5207,
+    "hard_boundary_band": [
+      0.2,
+      0.25
+    ]
+  },
+  "scenario_stats": {
+    "dag_parallel_critic": {
+      "total": 25,
+      "passed": 25,
+      "succeeded": 25,
+      "pass_rate": 1.0,
+      "p95_ms": 1204.227
+    },
+    "conditional_routing": {
+      "total": 20,
+      "passed": 20,
+      "succeeded": 20,
+      "pass_rate": 1.0,
+      "p95_ms": 1249.116
+    },
+    "transient_fault": {
+      "total": 20,
+      "passed": 20,
+      "succeeded": 8,
+      "pass_rate": 1.0,
+      "p95_ms": 1229.226
+    },
+    "saga_compensation": {
+      "total": 20,
+      "passed": 20,
+      "succeeded": 0,
+      "pass_rate": 1.0,
+      "p95_ms": 1050.72
+    },
+    "approval_idempotency": {
+      "total": 20,
+      "passed": 20,
+      "succeeded": 16,
+      "pass_rate": 1.0,
+      "p95_ms": 312.711
+    },
+    "llm_schema_healing": {
+      "total": 16,
+      "passed": 16,
+      "succeeded": 12,
+      "pass_rate": 1.0,
+      "p95_ms": 310.826
+    }
+  },
+  "failures": [],
+  "generated_at": "2026-12-08T02:50:40",
+  "wall_clock_s": 14.857,
+  "case_file": ".\\data\\eval\\workflow_cases.jsonl"
+}

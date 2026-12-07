@@ -1,0 +1,41 @@
+# FlowForge Agent Engine - ignore rules
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# local probe artifacts
+.write_probe
+
+# local databases & state
+*.db
+*.sqlite3
+*.sqlite
+*.db-journal
+*.db-wal
+*.db-shm
+state/
+.tmp/
+
+# secrets & local config
+.env
+.env.*
+!.env.example
+
+# AI planning scratch dirs (never publish drafts)
+.plan/
+.planning/
+.ai_drafts/
+drafts/
+notes_ai/
+thoughts/
+scratch/
+
+# os / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
