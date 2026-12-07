@@ -20,14 +20,14 @@
   "idempotency_dedupe_rate": 1.0,
   "idempotency_cases": 8,
   "node_duration_ms": {
-    "p50": 5.32,
-    "p95": 42.899,
-    "mean": 18.884,
+    "p50": 5.989,
+    "p95": 27.092,
+    "mean": 12.766,
     "samples": 521
   },
   "case_duration_ms": {
-    "p50": 36.604,
-    "p95": 404.505
+    "p50": 39.451,
+    "p95": 264.357
   },
   "case_taxonomy": {
     "total": 121,
@@ -48,46 +48,46 @@
       "passed": 25,
       "succeeded": 25,
       "pass_rate": 1.0,
-      "p95_ms": 1204.227
+      "p95_ms": 289.684
     },
     "conditional_routing": {
       "total": 20,
       "passed": 20,
       "succeeded": 20,
       "pass_rate": 1.0,
-      "p95_ms": 1249.116
+      "p95_ms": 283.718
     },
     "transient_fault": {
       "total": 20,
       "passed": 20,
       "succeeded": 8,
       "pass_rate": 1.0,
-      "p95_ms": 1229.226
+      "p95_ms": 254.133
     },
     "saga_compensation": {
       "total": 20,
       "passed": 20,
       "succeeded": 0,
       "pass_rate": 1.0,
-      "p95_ms": 1050.72
+      "p95_ms": 264.357
     },
     "approval_idempotency": {
       "total": 20,
       "passed": 20,
       "succeeded": 16,
       "pass_rate": 1.0,
-      "p95_ms": 312.711
+      "p95_ms": 377.652
     },
     "llm_schema_healing": {
       "total": 16,
       "passed": 16,
       "succeeded": 12,
       "pass_rate": 1.0,
-      "p95_ms": 310.826
+      "p95_ms": 284.541
     }
   },
   "failures": [],
-  "generated_at": "2026-12-08T02:50:40",
-  "wall_clock_s": 14.857,
+  "generated_at": "2026-12-08T02:57:33",
+  "wall_clock_s": 8.929,
   "case_file": ".\\data\\eval\\workflow_cases.jsonl"
 }
