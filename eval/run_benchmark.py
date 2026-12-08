@@ -81,6 +81,19 @@ NON_RETRYABLE_ERROR_TYPES = {
 }
 
 
+def _repo_relative(value: str) -> str:
+    """Repo-relative path for the published summary (no local disk layout).
+
+    A path inside the repository is written relative to the repository root and
+    anything else is reduced to its file name, so the committed artefacts never
+    leak the machine that produced them.
+    """
+    try:
+        return Path(value).resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return Path(value).name
+
+
 def percentile(values: List[float], pct: float) -> float:
     """Nearest rank percentile (stable for very small samples)."""
     if not values:
@@ -1013,7 +1026,7 @@ async def amain(args: argparse.Namespace) -> int:
     summary = aggregate(results, cases, provider_name)
     summary["mode"] = "real-llm-stratified" if args.real_llm else "offline"
     summary["wall_clock_s"] = round(elapsed, 3)
-    summary["case_file"] = args.cases
+    summary["case_file"] = _repo_relative(args.cases)
     summary["sampling"] = sampling
 
     report_path = Path(args.report)

@@ -41,6 +41,19 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _display(path: str) -> str:
+    """Repo-relative path for the published summary.
+
+    The summary is committed, so it must not leak the local disk layout: a path
+    inside the repository is written relative to the repository root, and
+    anything else is reduced to its file name.
+    """
+    try:
+        return str(Path(path).resolve().relative_to(ROOT))
+    except ValueError:
+        return Path(path).name
+
+
 def _failure_report(
     proc: subprocess.CompletedProcess,
     stdout_chars: int = 4000,
@@ -139,7 +152,7 @@ def gate_pytest() -> Dict[str, Any]:
     if proc.returncode != 0:
         raise AssertionError("pytest failed:\n" + _failure_report(proc))
     return {
-        "command": f"{sys.executable} -m pytest tests -q",
+        "command": f"{_display(sys.executable)} -m pytest tests -q",
         "returncode": proc.returncode,
         "output_tail": tail,
     }
@@ -161,7 +174,7 @@ def gate_benchmark() -> Dict[str, Any]:
     if not (0.20 <= band <= 0.25):
         raise AssertionError(f"hard boundary ratio {band} outside 20%-25%")
     return {
-        "command": f"{sys.executable} -m eval.run_benchmark",
+        "command": f"{_display(sys.executable)} -m eval.run_benchmark",
         "returncode": proc.returncode,
         "total_cases": summary["total"],
         "end_to_end_pass_rate": summary["end_to_end_pass_rate"],
@@ -410,7 +423,7 @@ def gate_api_e2e() -> Dict[str, Any]:
             benchmark = call("GET", "/api/benchmark").json()
             client.close()
             return {
-                "command": f"{sys.executable} -m uvicorn api.main:app --port {port}",
+                "command": f"{_display(sys.executable)} -m uvicorn api.main:app --port {port}",
                 "health": health["status"],
                 "provider": health["provider"],
                 "templates": [item["id"] for item in templates],
@@ -475,7 +488,7 @@ def main() -> int:
     summary = {
         "project": "FlowForge Agent Engine",
         "python": sys.version.split()[0],
-        "executable": sys.executable,
+        "executable": _display(sys.executable),
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "duration_s": round(time.perf_counter() - started, 3),
         "gates": results,

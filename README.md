@@ -91,7 +91,7 @@ flowchart LR
 ### 目录结构
 
 ```text
-new_project/
+flowforge-agent-engine/
 ├── engine/          DSL、DAG、状态机、SQLite 存储、编排器、CLI
 ├── llm/             LLM 抽象层、离线确定性 Provider、OpenAI 兼容 Provider、主备链
 ├── actions/         业务动作注册表、本地 Mock 后端、确定性故障注入器
@@ -277,9 +277,9 @@ class LLMProvider(ABC):
 | 幂等去重率 | 100.00% | 7 条副作用计数精确匹配的用例 |
 | 硬边界用例占比 | **21.49%** | 26/121，目标区间 20%–25%，由脚本断言 |
 | 故障注入用例占比 | 48.76% | 59/121，注入网络/LLM/补偿故障 |
-| 节点耗时 P50 / P95 | 3.8 ms / 28.76 ms | 504 个节点的执行耗时分布 |
-| 单用例耗时 P50 / P95 | 33.151 ms / 238.616 ms | 121 条用例 |
-| 整轮评测耗时 | 12.447 s | 121 条用例全量 |
+| 节点耗时 P50 / P95 | 4.178 ms / 19.75 ms | 504 个节点的执行耗时分布 |
+| 单用例耗时 P50 / P95 | 32.84 ms / 293.517 ms | 121 条用例 |
+| 整轮评测耗时 | 8.121 s | 121 条用例全量 |
 | pytest 用例数 | **107** | 含 4 类并发用例、30 条红队用例（引擎 18 + API 12）、9 条 Worker 契约用例与 7 条 real-llm 路由校准用例 |
 
 > **关于「不虚假 100%」**：断言通过率 100% 指的是「引擎行为符合预期」；
@@ -353,7 +353,8 @@ class LLMProvider(ABC):
 ### 9.1 安装
 
 ```powershell
-cd .
+git clone <your-fork-url> flowforge-agent-engine
+cd flowforge-agent-engine
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```

@@ -380,6 +380,6 @@
   "generated_at": "2026-12-08T16:50:52",
   "mode": "real-llm-stratified",
   "wall_clock_s": 112.769,
-  "case_file": ".\\data\\eval\\workflow_cases.jsonl",
+  "case_file": "data/eval/workflow_cases.jsonl",
   "sampling": "跨 6 个场景分层确定性抽样，每场景 5 条，共 30 条"
 }
