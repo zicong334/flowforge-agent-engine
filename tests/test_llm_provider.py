@@ -76,14 +76,21 @@ async def test_runner_repairs_a_hallucinated_action(engine):
 class _StubHandler(BaseHTTPRequestHandler):
     calls = 0
     mode = "malformed_then_valid"
+    bodies: list = []
 
     def do_POST(self):  # noqa: N802 - stdlib naming
         _StubHandler.calls += 1
         length = int(self.headers.get("Content-Length", "0"))
-        self.rfile.read(length)
+        raw = self.rfile.read(length)
+        try:
+            _StubHandler.bodies.append(json.loads(raw.decode("utf-8")))
+        except (ValueError, UnicodeDecodeError):
+            _StubHandler.bodies.append({})
         if _StubHandler.mode == "malformed_then_valid" and _StubHandler.calls == 1:
             content = "{this is not valid json"
-        elif _StubHandler.mode == "error":
+        elif _StubHandler.mode == "error" or (
+            _StubHandler.mode == "error_then_ok" and _StubHandler.calls == 1
+        ):
             body = json.dumps({"error": "boom"}).encode()
             self.send_response(500)
             self.send_header("Content-Type", "application/json")
@@ -116,6 +123,7 @@ class _StubHandler(BaseHTTPRequestHandler):
 def stub_server():
     _StubHandler.calls = 0
     _StubHandler.mode = "malformed_then_valid"
+    _StubHandler.bodies = []
     server = HTTPServer(("127.0.0.1", 0), _StubHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -147,6 +155,61 @@ async def test_openai_compatible_provider_reports_http_errors(stub_server):
     )
     with pytest.raises(LLMProviderError):
         await provider.complete("hello", role="worker", schema="worker_action_spec")
+    await provider.aclose()
+
+
+async def test_provider_retries_a_server_error_and_recovers(stub_server):
+    """A 5xx must be retried with backoff, not surfaced on the first attempt."""
+    _StubHandler.mode = "error_then_ok"
+    provider = OpenAICompatibleProvider(
+        api_key="test-key",
+        base_url=stub_server,
+        model="stub-model",
+        timeout=10,
+        retry_base_delay=0.01,
+    )
+    result = await provider.complete(
+        "pick an action", role="worker", schema="worker_action_spec"
+    )
+    assert result.value.action_name == "create_change_ticket"
+    assert _StubHandler.calls == 2, "the first 500 must be retried, not raised"
+    await provider.aclose()
+
+
+async def test_the_request_body_has_no_non_standard_metadata(stub_server):
+    """`metadata` is not part of the chat/completions contract; it must be opt-in."""
+    _StubHandler.mode = "ok"
+    provider = OpenAICompatibleProvider(
+        api_key="test-key", base_url=stub_server, model="stub-model", timeout=10
+    )
+    await provider.generate(
+        "pick an action",
+        role="worker",
+        schema="worker_action_spec",
+        context={"node_id": "w1"},
+    )
+    assert _StubHandler.bodies, "the stub did not receive a request"
+    body = _StubHandler.bodies[-1]
+    assert "metadata" not in body, "a non standard top level field was sent by default"
+    await provider.aclose()
+
+
+async def test_metadata_is_sent_when_explicitly_enabled(stub_server):
+    _StubHandler.mode = "ok"
+    provider = OpenAICompatibleProvider(
+        api_key="test-key",
+        base_url=stub_server,
+        model="stub-model",
+        timeout=10,
+        send_metadata=True,
+    )
+    await provider.generate(
+        "pick an action",
+        role="worker",
+        schema="worker_action_spec",
+        context={"node_id": "w1"},
+    )
+    assert _StubHandler.bodies[-1].get("metadata") == {"flowforge_role": "worker"}
     await provider.aclose()
 
 
