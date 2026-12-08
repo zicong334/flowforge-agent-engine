@@ -17,11 +17,6 @@ from .base import LLMProvider, LLMRaw, LLMUsage
 from .schemas import CriticReview, PlannerPlan, PlannedStep, WorkerActionSpec
 
 
-def _short_hash(*parts: Any) -> str:
-    digest = hashlib.sha256("|".join(str(part) for part in parts).encode("utf-8")).hexdigest()
-    return digest[:8]
-
-
 def _deterministic_score(prompt: str, context: Dict[str, Any]) -> float:
     digest = hashlib.sha256(
         (prompt + json.dumps(context, sort_keys=True, default=str)).encode("utf-8")
@@ -55,32 +50,12 @@ class DeterministicMockProvider(LLMProvider):
         context: Optional[Dict[str, Any]] = None,
     ) -> LLMRaw:
         context = dict(context or {})
-        injector = self._resolve_injector(context)
         if self.latency_ms > 0:
             await asyncio.sleep(self.latency_ms / 1000.0)
 
-        target = context.get("node_id") or "*"
-        if injector.next_for(target, {"invalid_schema"}) is not None:
-            return LLMRaw(
-                text=json.dumps({"definitely": "invalid", "score": "not-a-number"}),
-                usage=self._usage(prompt, "invalid-schema"),
-                model="deterministic-mock",
-            )
-        if injector.next_for(target, {"missing_fields"}) is not None:
-            return LLMRaw(
-                text=json.dumps({"note": "the required schema fields are missing"}),
-                usage=self._usage(prompt, "missing-fields"),
-                model="deterministic-mock",
-            )
-        broken = injector.next_for(target, {"malformed_json"})
-        if broken is not None:
-            return LLMRaw(
-                text='{"answer": "definitely not valid json',
-                usage=self._usage(prompt, "malformed"),
-                model="deterministic-mock",
-            )
-
-        payload = self._build(role, context, allow_faults=True)
+        # LLM level fault injection is applied by LLMProvider.complete(), not here,
+        # so the mock and a real backend behave identically.
+        payload = self._build(role, context)
         text = json.dumps(payload, ensure_ascii=False)
         return LLMRaw(text=text, usage=self._usage(prompt, text), model="deterministic-mock")
 
@@ -93,31 +68,13 @@ class DeterministicMockProvider(LLMProvider):
         schema: Optional[str] = None,
         context: Optional[Dict[str, Any]] = None,
     ) -> LLMRaw:
-        """Rebuild a schema-valid answer from the same context (no new faults)."""
+        """Rebuild a schema-valid answer from the same context."""
         context = dict(context or {})
-        injector = self._resolve_injector(context)
-        target = context.get("node_id") or "*"
-        if injector.next_for(target, {"invalid_schema"}) is not None:
-            return LLMRaw(
-                text=json.dumps({"definitely": "invalid", "score": "not-a-number"}),
-                usage=self._usage("", "invalid-schema"),
-                model="deterministic-mock",
-            )
-        if injector.next_for(target, {"missing_fields"}) is not None:
-            return LLMRaw(
-                text=json.dumps({"note": "the required schema fields are missing"}),
-                usage=self._usage("", "missing-fields"),
-                model="deterministic-mock",
-            )
-        payload = self._build(role, context, allow_faults=False)
+        payload = self._build(role, context)
         text = json.dumps(payload, ensure_ascii=False)
         return LLMRaw(text=text, usage=self._usage("", text), model="deterministic-mock")
 
     # ------------------------------------------------------------------ helpers
-    def _resolve_injector(self, context: Dict[str, Any]) -> FaultInjector:
-        """The run scoped injector wins over the provider level one."""
-        return context.get("injector") or self.injector
-
     def _usage(self, prompt: str, text: str) -> LLMUsage:
         prompt_tokens = max(1, len(prompt) // 4) if prompt else 0
         completion_tokens = max(1, len(text) // 4) if text else 0
@@ -127,11 +84,11 @@ class DeterministicMockProvider(LLMProvider):
             total_tokens=prompt_tokens + completion_tokens + self.token_base // 10,
         )
 
-    def _build(self, role: str, context: Dict[str, Any], *, allow_faults: bool) -> Dict[str, Any]:
+    def _build(self, role: str, context: Dict[str, Any]) -> Dict[str, Any]:
         if role == "planner":
             return self._build_plan(context).model_dump()
         if role == "worker":
-            return self._build_worker(context, allow_faults=allow_faults).model_dump()
+            return self._build_worker(context).model_dump()
         if role == "critic":
             return self._build_critic(context).model_dump()
         payload = context.get("payload")
@@ -165,15 +122,9 @@ class DeterministicMockProvider(LLMProvider):
             notes=str(context.get("notes") or ""),
         )
 
-    def _build_worker(self, context: Dict[str, Any], *, allow_faults: bool) -> WorkerActionSpec:
+    def _build_worker(self, context: Dict[str, Any]) -> WorkerActionSpec:
         allowed: List[str] = list(context.get("allowed_actions") or [])
         target = context.get("target_action") or (allowed[0] if allowed else "no_op")
-        if allow_faults:
-            fault = self._resolve_injector(context).next_for(
-                context.get("node_id") or "*", {"hallucinated_action"}
-            )
-            if fault is not None:
-                target = "unregistered_action_" + _short_hash(context.get("node_id"), target)
         return WorkerActionSpec(
             action_name=str(target),
             params=dict(context.get("params") or {}),

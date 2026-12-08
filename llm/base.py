@@ -1,12 +1,13 @@
 """Abstract LLM provider with strict schema validation and automatic repair."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 from pydantic import BaseModel, ValidationError
 
@@ -49,6 +50,20 @@ class LLMResult:
 
 
 _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
+
+# Fault kinds that corrupt the raw answer before validation. They live here, in
+# the shared completion loop, so that *every* provider - including a real HTTP
+# one - can be driven through the same "inject a fault, then let the model
+# repair it" scenario.
+_RAW_FAULT_KINDS: Set[str] = {"malformed_json", "missing_fields", "invalid_schema"}
+# Fault kinds that corrupt the validated value (a schema valid answer that is
+# still wrong, e.g. an action name that does not exist).
+_VALUE_FAULT_KINDS: Set[str] = {"hallucinated_action"}
+
+
+def _short_hash(*parts: Any) -> str:
+    digest = hashlib.sha256("|".join(str(part) for part in parts).encode("utf-8")).hexdigest()
+    return digest[:8]
 
 
 def extract_json(text: str) -> Any:
@@ -103,6 +118,64 @@ class LLMProvider(ABC):
 
     name: str = "abstract"
     max_schema_attempts: int = 3
+    # provider level fallback injector; the run scoped one in the context wins
+    injector: Optional[Any] = None
+
+    # ------------------------------------------------------------ fault hooks
+    def _resolve_injector(self, context: Optional[Dict[str, Any]]) -> Any:
+        """The run scoped injector wins over the provider level one."""
+        return (context or {}).get("injector") or self.injector
+
+    def apply_raw_fault(
+        self,
+        raw_text: str,
+        *,
+        role: str,
+        schema: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Corrupt a raw answer according to a pending LLM fault.
+
+        This is deliberately provider agnostic: a real model is asked for a
+        valid answer and the fault is applied on top of it, so the repair round
+        is still performed by the real backend.
+        """
+        injector = self._resolve_injector(context)
+        if injector is None:
+            return raw_text
+        target = (context or {}).get("node_id") or "*"
+        fault = injector.next_for(target, _RAW_FAULT_KINDS)
+        if fault is None:
+            return raw_text
+        if fault.kind == "malformed_json":
+            return '{"answer": "definitely not valid json'
+        if fault.kind == "missing_fields":
+            return json.dumps({"note": "the required schema fields are missing"})
+        if fault.kind == "invalid_schema":
+            # structurally wrong for every schema the engine uses, so it can
+            # never be repaired no matter how many attempts are left
+            return json.dumps({"definitely": "invalid", "score": "not-a-number"})
+        return raw_text
+
+    def apply_value_fault(
+        self,
+        value: BaseModel,
+        *,
+        role: str,
+        schema: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> BaseModel:
+        """Corrupt an already validated answer (hallucinated action name)."""
+        injector = self._resolve_injector(context)
+        if injector is None:
+            return value
+        target = (context or {}).get("node_id") or "*"
+        fault = injector.next_for(target, _VALUE_FAULT_KINDS)
+        if fault is None:
+            return value
+        if schema == "worker_action_spec" and hasattr(value, "action_name"):
+            value.action_name = "unregistered_action_" + _short_hash(target, value.action_name)
+        return value
 
     @abstractmethod
     async def generate(
@@ -223,14 +296,19 @@ class LLMProvider(ABC):
                 )
                 repaired = True
             usage.add(raw.usage)
+            # the fault is applied to whatever the backend answered, so the
+            # injection works identically for the mock and for a real model
+            text = self.apply_raw_fault(raw.text, role=role, schema=schema, context=context)
             try:
-                value = self.validate(raw.text, model, role=role, schema=schema)
+                value = self.validate(text, model, role=role, schema=schema)
             except (ValueError, SchemaValidationError) as exc:
                 last_error = str(exc)
+                raw = LLMRaw(text=text, usage=raw.usage, model=raw.model)
                 continue
+            value = self.apply_value_fault(value, role=role, schema=schema, context=context)
             return LLMResult(
                 value=value,
-                raw_text=raw.text,
+                raw_text=text,
                 attempts=attempts,
                 usage=usage,
                 latency_ms=(time.perf_counter() - started) * 1000.0,

@@ -641,10 +641,65 @@ class WorkflowRunner:
                 )
             spec = candidate
             repaired = True
+        spec, params_repaired = await self._ensure_required_params(spec, llm_context)
+        repaired = repaired or params_repaired
         payload = spec.model_dump()
         payload["repaired"] = repaired
         payload["_llm"] = self._telemetry(result)
         return payload
+
+    async def _ensure_required_params(
+        self, spec: WorkerActionSpec, llm_context: Dict[str, Any]
+    ) -> Tuple[WorkerActionSpec, bool]:
+        """The worker answer must satisfy the parameter contract of its action.
+
+        A real model often answers with an empty or differently shaped `params`
+        object, which silently turns every downstream {{ node.params.key }}
+        template into an empty string. The contract is enforced here instead:
+        a missing required key triggers one repair round, and a second miss is
+        a hard schema failure.
+
+        The contract that matters is the one of the action the *workflow*
+        expects for this node - the prompt was built from `target_action` and
+        the downstream action node invokes that same action. A model that
+        answers with a different (but registered) action name must still be
+        held to the expected contract, otherwise the repair would validate the
+        parameters against an action nobody in this workflow calls.
+        """
+        expected_action = llm_context.get("target_action") or spec.action_name
+        contract_name = (
+            expected_action if self.registry.has(expected_action) else spec.action_name
+        )
+        if not self.registry.has(contract_name):
+            return spec, False
+        action_spec = self.registry.get(contract_name)
+        if not action_spec.required_params:
+            return spec, False
+        missing = [key for key in action_spec.required_params if key not in (spec.params or {})]
+        if not missing:
+            return spec, False
+
+        repair_context = dict(llm_context)
+        repair_context["target_action"] = contract_name
+        raw = await self.provider.repair(
+            spec.model_dump_json(),
+            f"params is missing the required key(s) {missing} of action {contract_name!r}",
+            role="worker",
+            schema="worker_action_spec",
+            context=repair_context,
+        )
+        candidate = self.provider.validate(
+            raw.text, WorkerActionSpec, role="worker", schema="worker_action_spec"
+        )
+        still = [
+            key for key in action_spec.required_params if key not in (candidate.params or {})
+        ]
+        if still:
+            raise SchemaValidationError(
+                f"worker did not provide the required params {still} of action "
+                f"{contract_name!r}"
+            )
+        return candidate, True
 
     async def _run_critic(
         self, run_id: str, workflow: Workflow, node: Node, context: Dict[str, Any]
@@ -882,12 +937,35 @@ class WorkflowRunner:
         if role == "worker":
             allowed = ", ".join(self.registry.invokable_names())
             target = node.config.target_action or node.config.action or ""
+            contract = ""
+            if target and self.registry.has(target):
+                action_spec = self.registry.get(target)
+                required = ", ".join(action_spec.required_params) or "none"
+                optional = (
+                    ", ".join(
+                        f"{key} ({meaning})"
+                        for key, meaning in sorted(action_spec.optional_params.items())
+                    )
+                    or "none"
+                )
+                contract = (
+                    f"The action {target} REQUIRES these params keys: {required}. "
+                    f"Optional keys: {optional}. "
+                )
+            expected = json.dumps(
+                self._resolve_params(node, context, workflow),
+                ensure_ascii=False,
+                default=str,
+            )
             return (
                 f"You are the worker agent of workflow {workflow.id}. "
                 f"Node {node.id} must produce the parameters of exactly ONE business action. "
                 f"Allowed actions: {allowed}. Expected action for this node: {target}. "
+                f"{contract}"
+                f"The workflow expects exactly these parameter values: {expected}. "
                 f"Inputs: {inputs}. "
-                "Answer with a single JSON object using the keys "
+                "params MUST be a JSON object that contains every required key with the "
+                "expected value. Answer with a single JSON object using the keys "
                 "action_name, params, rationale - and nothing else."
             )
         if role == "critic":

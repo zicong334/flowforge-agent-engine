@@ -16,7 +16,7 @@ Action pairs shipped with the engine:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from engine.errors import (
     ActionNotFound,
@@ -74,6 +74,18 @@ class ActionSpec:
     timeout_s: float = 5.0
     invocable: bool = True
     role: str = "action"
+    # The parameter contract the worker agent has to satisfy. It is injected into
+    # the worker prompt and validated against the produced spec, so a real model
+    # can no longer answer with an empty or differently shaped `params` object.
+    required_params: Tuple[str, ...] = ()
+    optional_params: Dict[str, str] = field(default_factory=dict)
+
+    def param_contract(self) -> Dict[str, Any]:
+        """Machine readable parameter contract for prompts and validation."""
+        return {
+            "required": list(self.required_params),
+            "optional": dict(self.optional_params),
+        }
 
 
 class ActionRegistry:
@@ -267,6 +279,8 @@ def build_default_registry(
             compensator="close_change_ticket",
             compensable=True,
             side_effecting=True,
+            required_params=("title",),
+            optional_params={"env": "target environment", "owner": "ticket owner"},
         )
     )
     registry.register(
@@ -278,6 +292,7 @@ def build_default_registry(
             side_effecting=True,
             invocable=False,
             role="compensator",
+            required_params=("ticket_id",),
         )
     )
     registry.register(
@@ -288,6 +303,8 @@ def build_default_registry(
             compensator=None,
             compensable=False,
             side_effecting=False,
+            required_params=("service",),
+            optional_params={"env": "target environment"},
         )
     )
     registry.register(
@@ -298,6 +315,8 @@ def build_default_registry(
             compensator="revert_rollout_config",
             compensable=True,
             side_effecting=True,
+            required_params=("service", "version"),
+            optional_params={"traffic_percent": "canary traffic percentage"},
         )
     )
     registry.register(
@@ -309,6 +328,7 @@ def build_default_registry(
             side_effecting=True,
             invocable=False,
             role="compensator",
+            required_params=("service",),
         )
     )
     registry.register(
@@ -320,6 +340,7 @@ def build_default_registry(
             compensable=True,
             side_effecting=True,
             high_risk=True,
+            required_params=("service", "version"),
         )
     )
     registry.register(
@@ -334,7 +355,13 @@ def build_default_registry(
             # explicitly as an emergency stop-loss step (see the
             # auto_rollback_on_failure template). It therefore stays invocable.
             invocable=True,
+            # Invoked forward it changes production traffic, so it is a high risk
+            # action and is gated by the same human approval rule as the release
+            # webhook. A node may still opt out explicitly with
+            # config.approval_required = false.
+            high_risk=True,
             role="compensator",
+            required_params=("service", "version"),
         )
     )
     registry.register(
@@ -345,6 +372,8 @@ def build_default_registry(
             compensator=None,
             compensable=False,
             side_effecting=True,
+            required_params=("message",),
+            optional_params={"channel": "alert channel", "severity": "alert severity"},
         )
     )
     registry.register(
@@ -355,6 +384,8 @@ def build_default_registry(
             compensator=None,
             compensable=False,
             side_effecting=True,
+            required_params=("content",),
+            optional_params={"run_id": "run the summary belongs to"},
         )
     )
     return registry

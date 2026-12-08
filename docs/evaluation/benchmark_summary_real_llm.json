@@ -1,11 +1,11 @@
 {
   "provider": "openai-compatible",
   "total": 30,
-  "passed": 18,
-  "failed": 12,
-  "end_to_end_pass_rate": 0.6,
-  "system_success_rate": 0.7,
-  "routing_accuracy": 0.5,
+  "passed": 30,
+  "failed": 0,
+  "end_to_end_pass_rate": 1.0,
+  "system_success_rate": 0.6667,
+  "routing_accuracy": 1.0,
   "routing_cases": 6,
   "retry_recovery_rate": 1.0,
   "retry_cases": 2,
@@ -19,22 +19,22 @@
   "approval_cases": 5,
   "idempotency_dedupe_rate": 1.0,
   "idempotency_cases": 2,
-  "schema_self_heal_rate": 0.0,
+  "schema_self_heal_rate": 1.0,
   "schema_self_heal_cases": 3,
-  "hallucination_repair_rate": 0.0,
+  "hallucination_repair_rate": 1.0,
   "hallucination_repair_cases": 1,
   "non_retryable_fast_fail_rate": 1.0,
   "non_retryable_fast_fail_cases": 6,
-  "total_tokens": 24218,
+  "total_tokens": 30378,
   "node_duration_ms": {
-    "p50": 3.787,
-    "p95": 2870.214,
-    "mean": 871.925,
-    "samples": 125
+    "p50": 1.974,
+    "p95": 3127.845,
+    "mean": 986.244,
+    "samples": 124
   },
   "case_duration_ms": {
-    "p50": 3036.253,
-    "p95": 6167.873
+    "p50": 3537.202,
+    "p95": 6547.383
   },
   "case_taxonomy": {
     "total": 30,
@@ -55,201 +55,150 @@
       "passed": 5,
       "succeeded": 4,
       "pass_rate": 1.0,
-      "p95_ms": 3618.798
+      "p95_ms": 2408.333
     },
     "conditional_routing": {
       "total": 5,
-      "passed": 3,
+      "passed": 5,
       "succeeded": 5,
-      "pass_rate": 0.6,
-      "p95_ms": 4833.249
+      "pass_rate": 1.0,
+      "p95_ms": 5846.219
     },
     "dag_parallel_critic": {
       "total": 5,
-      "passed": 0,
+      "passed": 5,
       "succeeded": 5,
-      "pass_rate": 0.0,
-      "p95_ms": 6167.873
+      "pass_rate": 1.0,
+      "p95_ms": 9981.874
     },
     "llm_schema_healing": {
       "total": 5,
-      "passed": 0,
-      "succeeded": 5,
-      "pass_rate": 0.0,
-      "p95_ms": 6793.308
+      "passed": 5,
+      "succeeded": 4,
+      "pass_rate": 1.0,
+      "p95_ms": 6547.383
     },
     "saga_compensation": {
       "total": 5,
       "passed": 5,
       "succeeded": 0,
       "pass_rate": 1.0,
-      "p95_ms": 2973.573
+      "p95_ms": 2842.578
     },
     "transient_fault": {
       "total": 5,
       "passed": 5,
       "succeeded": 2,
       "pass_rate": 1.0,
-      "p95_ms": 2994.281
+      "p95_ms": 2860.911
     }
   },
-  "failures": [
+  "critic_verdicts": [
     {
       "case_id": "S2-001",
-      "scenario": "conditional_routing",
-      "title": "阈值路由 score>=0.8 命中",
-      "hard_boundary": false,
-      "fault_injection": false,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node branch_a expected SUCCEEDED, got SKIPPED",
-        "node branch_b expected SKIPPED, got SUCCEEDED",
-        "branch branch_a was not executed (got SKIPPED)"
+      "node_id": "review",
+      "approved": false,
+      "score": 0.2,
+      "risks": [
+        "Upstream payload from node 'review' is empty ({}), so no diff, artifact, or verdict metadata exists to validate",
+        "Approving would advance the workflow on an unverified change, risking propagation of unreviewed or malformed output downstream",
+        "No evidence of schema conformance, test results, or rollback plan for the proposed change"
       ],
-      "root_cause": "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
+      "expected_branches": [
+        "branch_b"
+      ],
+      "executed_branches": [
+        "branch_b"
+      ]
+    },
+    {
+      "case_id": "S2-005",
+      "node_id": "review",
+      "approved": true,
+      "score": 0.6,
+      "risks": [
+        "Upstream node 'review' output was not included in the payload; approval is based only on the env=staging context and may not reflect actual change content.",
+        "Changes validated only in staging may not capture production-only configuration, data volume, or traffic characteristics.",
+        "Absence of explicit review findings makes it impossible to confirm test coverage, rollback plan, or migration safety."
+      ],
+      "expected_branches": [
+        "branch_a"
+      ],
+      "executed_branches": [
+        "branch_a"
+      ]
+    },
+    {
+      "case_id": "S2-009",
+      "node_id": "review",
+      "approved": true,
+      "score": 0.55,
+      "risks": [
+        "Upstream review payload contains only meta.region ('us'); no diff, test results, or validation evidence was supplied to verify the change",
+        "Regional scoping to 'us' may mean non-US behavior and compliance paths remain unexercised",
+        "Absence of explicit evidence limits the confidence of this approval; downstream nodes should re-validate before merge"
+      ],
+      "expected_branches": [
+        "branch_b"
+      ],
+      "executed_branches": [
+        "branch_b"
+      ]
+    },
+    {
+      "case_id": "S2-013",
+      "node_id": "review",
+      "approved": false,
+      "score": 0.2,
+      "risks": [
+        "No upstream output from node 'review' was provided (empty input), so the change cannot be verified",
+        "Approval without evidence risks propagating unvalidated changes downstream",
+        "Absence of diff, test results, or review notes prevents assessment of correctness and regressions"
+      ],
+      "expected_branches": [
+        "branch_b"
+      ],
+      "executed_branches": [
+        "branch_b"
+      ]
     },
     {
       "case_id": "S2-017",
-      "scenario": "conditional_routing",
-      "title": "三分支 + else 兜底 score=0.92",
-      "hard_boundary": false,
-      "fault_injection": false,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node branch_high expected SUCCEEDED, got SKIPPED",
-        "node branch_low expected SKIPPED, got SUCCEEDED",
-        "branch branch_high was not executed (got SKIPPED)"
+      "node_id": "review",
+      "approved": true,
+      "score": 0.55,
+      "risks": [
+        "No upstream payload was supplied (empty inputs), so the review node's diff and test evidence could not be independently verified.",
+        "Approval is conditional on the change being limited to the reviewed scope; any unreviewed files or config changes should block continuation.",
+        "Absence of explicit test/rollback evidence increases the chance of undetected regressions downstream."
       ],
-      "root_cause": "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
-    },
-    {
-      "case_id": "S1-001",
-      "scenario": "dag_parallel_critic",
-      "title": "扇出 2 路 + Worker 输出绑定到下游动作 #1",
-      "hard_boundary": false,
-      "fault_injection": false,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node create_ticket action result['title'] expected 'change for core-db', got 'change for '",
-        "node rollout action result['service'] expected 'core-db', got 'core-api'"
+      "expected_branches": [
+        "branch_mid"
       ],
-      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
-    },
-    {
-      "case_id": "S1-006",
-      "scenario": "dag_parallel_critic",
-      "title": "扇出 3 路 + 跨 worker 取参 #6",
-      "hard_boundary": false,
-      "fault_injection": false,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node create_ticket action result['title'] expected 'fan3 for core-api', got 'fan3 for '"
-      ],
-      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
-    },
-    {
-      "case_id": "S1-011",
-      "scenario": "dag_parallel_critic",
-      "title": "两阶段扇出扇入 #11",
-      "hard_boundary": false,
-      "fault_injection": false,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node create_ticket action result['title'] expected 'two stage edge-gw', got 'two stage '",
-        "node rollout action result['service'] expected 'core-db', got 'core-api'"
-      ],
-      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
+      "executed_branches": [
+        "branch_mid"
+      ]
     },
     {
       "case_id": "S1-016",
-      "scenario": "dag_parallel_critic",
-      "title": "扇出 4 路 + Critic 门控 #16",
-      "hard_boundary": false,
-      "fault_injection": false,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node hold expected SKIPPED, got SUCCEEDED",
-        "node release expected SUCCEEDED, got SKIPPED",
-        "branch release was not executed (got SKIPPED)"
+      "node_id": "review",
+      "approved": false,
+      "score": 0.35,
+      "risks": [
+        "Target environment is prod, so any unreviewed change carries high blast radius",
+        "Upstream node review supplied no change artifacts, diffs, test results, or approval rationale to evaluate",
+        "No rollback plan, canary/gradual rollout strategy, or monitoring signal referenced for a production change",
+        "Absence of explicit review evidence makes silent regressions or policy violations undetectable"
       ],
-      "root_cause": "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
-    },
-    {
-      "case_id": "S1-021",
-      "scenario": "dag_parallel_critic",
-      "title": "深链逐跳消费上游 Worker 输出 #21",
-      "hard_boundary": false,
-      "fault_injection": false,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node create_ticket action result['title'] expected 'deep core-db', got 'deep '",
-        "node rollout action result['service'] expected 'core-db', got 'core-api'"
+      "expected_branches": [
+        "hold"
       ],
-      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
-    },
-    {
-      "case_id": "S6-001",
-      "scenario": "llm_schema_healing",
-      "title": "Planner 畸形 JSON 注入后自愈",
-      "hard_boundary": false,
-      "fault_injection": true,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node plan schema repaired expected True"
-      ],
-      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障；条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
-    },
-    {
-      "case_id": "S6-004",
-      "scenario": "llm_schema_healing",
-      "title": "Worker 畸形 JSON 注入后自愈",
-      "hard_boundary": false,
-      "fault_injection": true,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node w1 schema repaired expected True"
-      ],
-      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障；条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
-    },
-    {
-      "case_id": "S6-007",
-      "scenario": "llm_schema_healing",
-      "title": "Critic 缺必填字段后自愈",
-      "hard_boundary": false,
-      "fault_injection": true,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node critic schema repaired expected True"
-      ],
-      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障；条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
-    },
-    {
-      "case_id": "S6-010",
-      "scenario": "llm_schema_healing",
-      "title": "幻觉动作名注入后被校验拦截并自愈 #10",
-      "hard_boundary": false,
-      "fault_injection": true,
-      "status": "SUCCEEDED",
-      "failures": [
-        "node w1 action repaired expected True"
-      ],
-      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障；条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
-    },
-    {
-      "case_id": "S6-013",
-      "scenario": "llm_schema_healing",
-      "title": "Worker 不可自愈缺字段必须失败",
-      "hard_boundary": true,
-      "fault_injection": true,
-      "status": "SUCCEEDED",
-      "failures": [
-        "run_status expected FAILED, got SUCCEEDED",
-        "node w1 expected FAILED, got SUCCEEDED",
-        "node w1 error type expected SchemaValidationError, got ''"
-      ],
-      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障"
+      "executed_branches": [
+        "hold"
+      ]
     }
   ],
+  "failures": [],
   "boundary_cases": [
     {
       "case_id": "S5-009",
@@ -269,7 +218,7 @@
       "expected_run_status": "SUCCEEDED",
       "actual_run_status": "SUCCEEDED",
       "phase1_status": "SUCCEEDED",
-      "expectation_met": false,
+      "expectation_met": true,
       "compensations": 1,
       "interventions": 0
     },
@@ -280,7 +229,7 @@
       "expected_run_status": "SUCCEEDED",
       "actual_run_status": "SUCCEEDED",
       "phase1_status": "SUCCEEDED",
-      "expectation_met": false,
+      "expectation_met": true,
       "compensations": 1,
       "interventions": 0
     },
@@ -291,7 +240,7 @@
       "expected_run_status": "SUCCEEDED",
       "actual_run_status": "SUCCEEDED",
       "phase1_status": "SUCCEEDED",
-      "expectation_met": false,
+      "expectation_met": true,
       "compensations": 1,
       "interventions": 0
     },
@@ -302,7 +251,7 @@
       "expected_run_status": "SUCCEEDED",
       "actual_run_status": "SUCCEEDED",
       "phase1_status": "SUCCEEDED",
-      "expectation_met": false,
+      "expectation_met": true,
       "compensations": 1,
       "interventions": 0
     },
@@ -311,10 +260,10 @@
       "scenario": "llm_schema_healing",
       "kind": "hard boundary",
       "expected_run_status": "FAILED",
-      "actual_run_status": "SUCCEEDED",
-      "phase1_status": "SUCCEEDED",
-      "expectation_met": false,
-      "compensations": 1,
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
       "interventions": 0
     },
     {
@@ -428,9 +377,9 @@
       "interventions": 0
     }
   ],
-  "generated_at": "2026-12-08T15:45:48",
+  "generated_at": "2026-12-08T16:50:52",
   "mode": "real-llm-stratified",
-  "wall_clock_s": 103.802,
+  "wall_clock_s": 112.769,
   "case_file": ".\\data\\eval\\workflow_cases.jsonl",
   "sampling": "跨 6 个场景分层确定性抽样，每场景 5 条，共 30 条"
 }

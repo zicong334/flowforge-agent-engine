@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
 from actions.faults import FaultInjector  # noqa: E402
 from engine.dsl import load_workflow  # noqa: E402
 from engine.errors import ConcurrentApprovalError  # noqa: E402
+from engine.expr import ExpressionError, evaluate_condition, is_else_condition  # noqa: E402
 from engine.factory import build_engine  # noqa: E402
 from engine.state import RunStatus  # noqa: E402
 
@@ -156,6 +157,15 @@ def check_expectations(
     expected_status = expect.get("run_status")
     if expected_status and result.status.value != expected_status:
         failures.append(f"{prefix}run_status expected {expected_status}, got {result.status.value}")
+        # name the node that actually broke the run, so the report explains the
+        # failure with evidence instead of guessing from the expectation shape
+        for item in result.nodes:
+            if item.get("status") != "FAILED":
+                continue
+            failures.append(
+                f"{prefix}node {item['node_id']} failed with {item.get('error_type')}: "
+                f"{str(item.get('error') or '')[:240]}"
+            )
 
     statuses = {item["node_id"]: item["status"] for item in result.nodes}
     for node_id, expected in (expect.get("node_status") or {}).items():
@@ -260,21 +270,149 @@ def check_expectations(
     return failures
 
 
-def classify_root_cause(item: Dict[str, Any], failures: Sequence[str]) -> str:
+def _condition_holds(expression: str, ctx: Dict[str, Any]) -> bool:
+    """Mirror the engine router: an unresolvable condition simply does not match."""
+    try:
+        return evaluate_condition(expression, ctx)
+    except ExpressionError:
+        return False
+
+
+def _source_branch_taken(source: str, edges: Sequence[Dict[str, Any]], ctx: Dict[str, Any]) -> bool:
+    for edge in edges:
+        if edge.get("from") != source:
+            continue
+        when = edge.get("when")
+        if not when or is_else_condition(when):
+            continue
+        if _condition_holds(when, ctx):
+            return True
+    return False
+
+
+def _route_enabled(target: str, edges: Sequence[Dict[str, Any]], ctx: Dict[str, Any]) -> bool:
+    """The same rule engine/runner.py::_route_enabled applies, on the raw edges."""
+    incoming = [edge for edge in edges if edge.get("to") == target]
+    if not incoming:
+        return True
+    for edge in incoming:
+        when = edge.get("when")
+        if not when:
+            return True
+        if is_else_condition(when):
+            if _source_branch_taken(edge.get("from"), edges, ctx):
+                continue
+            return True
+        if _condition_holds(when, ctx):
+            return True
+    return False
+
+
+def derive_routing(item: Dict[str, Any], result: Any) -> Optional[Dict[str, Any]]:
+    """Recompute the conditional branches from the verdict the critic really gave.
+
+    The offline `branch` / `node_status` assertions encode the deterministic
+    mock verdict, which a real model will not reproduce. What has to hold for
+    *every* provider is the routing contract itself: the branches that ran are
+    exactly the ones whose declared condition evaluates to true against the
+    verdict the critic actually produced. Returns None when the case has no
+    conditional edge at all.
+    """
+    edges = [edge for edge in (item["workflow"].get("edges") or []) if edge.get("when")]
+    if not edges:
+        return None
+
+    outputs: Dict[str, Any] = {
+        node["node_id"]: (node.get("output") or {}) for node in result.nodes
+    }
+    statuses: Dict[str, str] = {node["node_id"]: node["status"] for node in result.nodes}
+    ctx: Dict[str, Any] = {"inputs": item.get("inputs") or {}}
+    ctx.update(outputs)
+    ctx["nodes"] = outputs
+    ctx["vars"] = item["workflow"].get("variables") or {}
+
+    branch_nodes = sorted({edge["to"] for edge in edges})
+    sources = sorted({edge["from"] for edge in edges})
+    expected = {target for target in branch_nodes if _route_enabled(target, edges, ctx)}
+    executed = {target for target in branch_nodes if statuses.get(target) != "SKIPPED"}
+
+    failures: List[str] = []
+    verdicts: List[Dict[str, Any]] = []
+    for source in sources:
+        output = outputs.get(source) or {}
+        if "approved" not in output or "score" not in output:
+            failures.append(
+                f"node {source} did not produce a critic verdict (approved/score), "
+                "so the branch cannot be derived from it"
+            )
+        verdicts.append(
+            {
+                "case_id": item["case_id"],
+                "node_id": source,
+                "approved": output.get("approved"),
+                "score": output.get("score"),
+                "risks": output.get("risks"),
+                "expected_branches": sorted(expected),
+                "executed_branches": sorted(executed),
+            }
+        )
+
+    if not executed:
+        failures.append(
+            "no conditional branch was executed at all - the router must take the "
+            f"branch(es) matching the critic verdict {sorted(expected)}"
+        )
+    if executed != expected:
+        failures.append(
+            f"branches executed {sorted(executed)} do not match the branches the "
+            f"critic verdict enables {sorted(expected)}"
+        )
+    return {"branch_nodes": branch_nodes, "failures": failures, "verdicts": verdicts}
+
+
+def _strip_routing(expect: Dict[str, Any], branch_nodes: Sequence[str]) -> Dict[str, Any]:
+    """Drop the offline-hardcoded branch assertions of a calibrated case."""
+    cleaned = dict(expect)
+    cleaned.pop("branch", None)
+    node_status = dict(cleaned.get("node_status") or {})
+    for target in branch_nodes:
+        node_status.pop(target, None)
+    if node_status:
+        cleaned["node_status"] = node_status
+    else:
+        cleaned.pop("node_status", None)
+    return cleaned
+
+
+def classify_root_cause(
+    item: Dict[str, Any], failures: Sequence[str], *, real_llm: bool = False
+) -> str:
     """Explain why a case failed, without inventing anything."""
     reasons: List[str] = []
     fault_kinds = {fault.get("kind") for fault in (item.get("faults") or [])}
     if fault_kinds & LLM_FAULT_KINDS:
-        reasons.append(
-            "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 "
-            "mock provider 生效，真实模型不会复现该故障"
-        )
+        if real_llm:
+            reasons.append(
+                "LLM 层故障已在 provider 层真实注入，自愈结果取决于真实模型自己的 "
+                "repair 能力"
+            )
+        else:
+            reasons.append(
+                "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 "
+                "mock provider 生效，真实模型不会复现该故障"
+            )
     expect = item.get("expect") or {}
     if expect.get("branch") or expect.get("schema_repaired") or expect.get("node_repaired"):
-        reasons.append(
-            "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，"
-            "与离线确定性断言不一致"
-        )
+        if real_llm:
+            reasons.append(
+                "条件路由已按真实 Critic 判定校准；Schema / 幻觉动作自愈取决于真实模型的 "
+                "Worker 与 Critic 输出"
+            )
+        else:
+            reasons.append(
+                "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，"
+                "与离线确定性断言不一致"
+            )
     if expect.get("action_result_contains"):
         reasons.append(
             "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构"
@@ -282,12 +420,18 @@ def classify_root_cause(item: Dict[str, Any], failures: Sequence[str]) -> str:
         )
     if any("LLMProviderError" in str(failure) for failure in failures):
         reasons.append("真实模型调用失败（LLMProviderError），需要检查 Key / 配额 / 网络")
+    if real_llm and any("SchemaValidationError" in str(failure) for failure in failures):
+        reasons.append(
+            "真实模型未能在 Schema 修复预算内给出满足动作参数契约的答案，节点按设计硬失败"
+        )
     if not reasons:
         reasons.append("真实模型输出与离线确定性断言不一致（详见失败原因列）")
     return "；".join(reasons)
 
 
-async def run_case(engine: Any, item: Dict[str, Any]) -> Dict[str, Any]:
+async def run_case(
+    engine: Any, item: Dict[str, Any], *, real_llm: bool = False
+) -> Dict[str, Any]:
     started = time.perf_counter()
     injector = FaultInjector.from_config(item.get("faults") or [])
     engine.service.reset()
@@ -295,7 +439,13 @@ async def run_case(engine: Any, item: Dict[str, Any]) -> Dict[str, Any]:
     result = await engine.runner.start(workflow, item.get("inputs") or {}, injector=injector)
     phase1_status = result.status.value
     expect = item.get("expect") or {}
-    failures = check_expectations(expect, result, engine.service, engine=engine)
+    # a real critic decides for itself, so the offline-hardcoded branch is
+    # replaced by "the executed branch matches the verdict it really gave"
+    routing = derive_routing(item, result) if real_llm else None
+    checked = _strip_routing(expect, routing["branch_nodes"]) if routing else expect
+    failures = check_expectations(checked, result, engine.service, engine=engine)
+    if routing:
+        failures.extend(routing["failures"])
 
     phase = expect.get("after_approval")
     if phase:
@@ -347,7 +497,7 @@ async def run_case(engine: Any, item: Dict[str, Any]) -> Dict[str, Any]:
             result = engine.runner.result(result.run_id)
             failures.extend(
                 check_expectations(
-                    phase,
+                    _strip_routing(phase, routing["branch_nodes"]) if routing else phase,
                     result,
                     engine.service,
                     label="after_approval",
@@ -398,7 +548,8 @@ async def run_case(engine: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         "phase1_status": phase1_status,
         "passed": not failures,
         "failures": failures,
-        "root_cause": classify_root_cause(item, failures) if failures else "",
+        "root_cause": classify_root_cause(item, failures, real_llm=real_llm) if failures else "",
+        "critic_verdicts": routing["verdicts"] if routing else [],
         "duration_ms": round(duration_ms, 3),
         "node_durations": node_durations,
         "tokens": tokens,
@@ -415,13 +566,13 @@ async def run_case(engine: Any, item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def run_benchmark(
-    cases: List[Dict[str, Any]], provider_kind: str
+    cases: List[Dict[str, Any]], provider_kind: str, *, real_llm: bool = False
 ) -> Tuple[List[Dict[str, Any]], Any]:
     workdir = Path(tempfile.mkdtemp(prefix="flowforge-bench-", dir=str(ROOT / ".tmp")))
     engine = build_engine(workdir, provider_kind=provider_kind)
     results: List[Dict[str, Any]] = []
     for item in cases:
-        results.append(await run_case(engine, item))
+        results.append(await run_case(engine, item, real_llm=real_llm))
     return results, engine
 
 
@@ -543,6 +694,10 @@ def aggregate(
     def ratio(numerator: int, denominator: int) -> float:
         return round(numerator / denominator, 4) if denominator else 0.0
 
+    critic_verdicts: List[Dict[str, Any]] = []
+    for row in results:
+        critic_verdicts.extend(row.get("critic_verdicts") or [])
+
     return {
         "provider": provider,
         "total": total,
@@ -592,6 +747,7 @@ def aggregate(
             "hard_boundary_band": list(HARD_BOUNDARY_BAND),
         },
         "scenario_stats": scenario_stats,
+        "critic_verdicts": critic_verdicts,
         "failures": failure_rows,
         "boundary_cases": boundary_rows,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
@@ -744,6 +900,24 @@ def render_report(summary: Dict[str, Any]) -> str:
                 f"| {row['case_id']} | {row['scenario']} | {row['expected_run_status']} | "
                 f"{row['actual_run_status']} | {'符合预期' if row['expectation_met'] else '不符合预期'} |"
             )
+    verdicts = summary.get("critic_verdicts") or []
+    if verdicts:
+        lines.append("")
+        lines.append("### 4.3 真实 Critic 判定记录（路由断言按实际判定校准）")
+        lines.append("")
+        lines.append(
+            "真实模型不会背出离线 mock 写死的分支，因此 real-llm 模式下路由断言校验的是"
+            "『实际执行的分支与真实 Critic 产出的 approved / score 严格一致』。"
+        )
+        lines.append("")
+        lines.append("| 用例 | Critic 节点 | approved | score | 判定应走分支 | 实际执行分支 |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for row in verdicts:
+            lines.append(
+                f"| {row['case_id']} | {row['node_id']} | {row['approved']} | {row['score']} | "
+                f"{', '.join(row['expected_branches']) or '-'} | "
+                f"{', '.join(row['executed_branches']) or '-'} |"
+            )
     lines.append("")
     lines.append("## 5. 指标口径说明")
     lines.append("")
@@ -771,6 +945,12 @@ def render_report(summary: Dict[str, Any]) -> str:
         "- **Schema 自愈成功率 / 幻觉动作修复率**：注入了畸形 JSON、缺字段或幻觉动作名的节点，"
         "最终被修复并成功的比例。"
     )
+    if summary.get("critic_verdicts"):
+        lines.append(
+            "- **real-llm 条件路由准确率**：分支不再与离线 mock 的写死分支比对，而是校验"
+            "『实际执行的分支集合 == 真实 Critic 判定使能的条件分支集合』；无任何分支被执行"
+            "直接判失败。"
+        )
     lines.append("")
     lines.append("---")
     lines.append("")
@@ -826,7 +1006,7 @@ async def amain(args: argparse.Namespace) -> int:
     enforce_band = not args.real_llm
     print(f"[benchmark] running {len(cases)} cases with provider={provider_kind}")
     started = time.perf_counter()
-    results, engine = await run_benchmark(cases, provider_kind)
+    results, engine = await run_benchmark(cases, provider_kind, real_llm=args.real_llm)
     elapsed = time.perf_counter() - started
 
     provider_name = getattr(engine.provider, "name", provider_kind)
