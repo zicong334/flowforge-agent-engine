@@ -1,25 +1,29 @@
 # FlowForge 评测报告 / Benchmark Report
 
-- 生成时间 / generated: 2026-12-08T03:06:56
+- 生成时间 / generated: 2026-12-08T15:43:54
 - 评测后端 / provider: deterministic-mock
 - 运行模式 / mode: offline
 - 用例总数 / cases: **121**
 - 端到端通过率 / end-to-end pass rate: **100.00%** (121/121)
-- 工作流真实成功率 / workflow success rate: **66.94%** （其余用例按设计必须失败、回滚或被审批拦截，因此不存在虚假的 100%）
+- 工作流真实成功率 / workflow success rate: **66.12%** （其余用例按设计必须失败、回滚或被审批拦截，因此不存在虚假的 100%）
 
 ## 1. 核心指标
 
 | 指标 | 数值 | 样本 |
 | --- | --- | --- |
-| 条件路由准确率 | 100.00% | 45 |
+| 条件路由准确率 | 100.00% | 25 |
 | 重试恢复率 | 100.00% | 11 |
 | 重试耗尽识别率 | 100.00% | 6 |
-| 回滚成功率 | 100.00% | 14 |
-| 补偿失败判定准确率 | 100.00% | 6 |
+| 不可重试错误快失败准确率 | 100.00% | 26 |
+| Schema 自愈成功率 | 100.00% | 9 |
+| 幻觉动作修复率 | 100.00% | 2 |
+| 回滚成功率 | 100.00% | 23 |
+| 补偿失败判定准确率 | 100.00% | 5 |
 | 审批拦截率 | 100.00% | 20 |
-| 幂等去重率 | 100.00% | 8 |
-| 节点耗时 P50 / P95 | 4.905 ms / 38.747 ms | 521 个节点 |
-| 单用例耗时 P50 / P95 | 35.467 ms / 249.113 ms | 121 |
+| 幂等去重率 | 100.00% | 7 |
+| 节点耗时 P50 / P95 | 2.207 ms / 19.006 ms | 504 个节点 |
+| 单用例耗时 P50 / P95 | 31.283 ms / 300.103 ms | 121 |
+| LLM 总 Token | 34327 | 121 |
 
 ## 2. 用例构成与硬边界占比
 
@@ -35,12 +39,12 @@
 
 | 场景 | 用例数 | 通过 | 通过率 | 运行成功数 | P95 耗时 |
 | --- | --- | --- | --- | --- | --- |
-| approval_idempotency | 20 | 20 | 100.00% | 16 | 324.299 ms |
-| conditional_routing | 20 | 20 | 100.00% | 20 | 271.483 ms |
-| dag_parallel_critic | 25 | 25 | 100.00% | 25 | 258.088 ms |
-| llm_schema_healing | 16 | 16 | 100.00% | 12 | 527.116 ms |
-| saga_compensation | 20 | 20 | 100.00% | 0 | 295.64 ms |
-| transient_fault | 20 | 20 | 100.00% | 8 | 218.719 ms |
+| approval_idempotency | 20 | 20 | 100.00% | 16 | 398.164 ms |
+| conditional_routing | 20 | 20 | 100.00% | 20 | 300.103 ms |
+| dag_parallel_critic | 25 | 25 | 100.00% | 25 | 339.242 ms |
+| llm_schema_healing | 16 | 16 | 100.00% | 11 | 50.759 ms |
+| saga_compensation | 20 | 20 | 100.00% | 0 | 347.949 ms |
+| transient_fault | 20 | 20 | 100.00% | 8 | 446.028 ms |
 
 ## 4. 失败与边界案例拆解
 
@@ -52,28 +56,28 @@
 
 | 用例 | 场景 | 期望终态 | 实际终态 | 裁决前状态 | 判定 | 补偿笔数 | 人工介入 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| S3-009 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
-| S3-010 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
-| S3-011 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-009 | transient_fault | ROLLED_BACK | ROLLED_BACK | ROLLED_BACK | 符合预期 | 2 | 0 |
+| S3-010 | transient_fault | ROLLED_BACK | ROLLED_BACK | ROLLED_BACK | 符合预期 | 2 | 0 |
+| S3-011 | transient_fault | ROLLED_BACK | ROLLED_BACK | ROLLED_BACK | 符合预期 | 1 | 0 |
 | S3-012 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
-| S3-013 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-013 | transient_fault | ROLLED_BACK | ROLLED_BACK | ROLLED_BACK | 符合预期 | 1 | 0 |
 | S3-014 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
-| S3-015 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-015 | transient_fault | ROLLED_BACK | ROLLED_BACK | ROLLED_BACK | 符合预期 | 2 | 0 |
 | S3-016 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
-| S3-017 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
-| S3-018 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
-| S3-019 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
+| S3-017 | transient_fault | ROLLED_BACK | ROLLED_BACK | ROLLED_BACK | 符合预期 | 2 | 0 |
+| S3-018 | transient_fault | ROLLED_BACK | ROLLED_BACK | ROLLED_BACK | 符合预期 | 1 | 0 |
+| S3-019 | transient_fault | ROLLED_BACK | ROLLED_BACK | ROLLED_BACK | 符合预期 | 1 | 0 |
 | S3-020 | transient_fault | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
 | S4-015 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 2 | 1 |
 | S4-016 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 2 | 1 |
 | S4-017 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 2 | 1 |
 | S4-018 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 2 | 1 |
-| S4-019 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 1 | 1 |
 | S4-020 | saga_compensation | COMPENSATION_FAILED | COMPENSATION_FAILED | COMPENSATION_FAILED | 符合预期 | 1 | 1 |
+| S5-007 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
+| S5-008 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
 | S5-009 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
 | S5-010 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
-| S5-011 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
-| S5-012 | approval_idempotency | WAITING_APPROVAL | ROLLED_BACK | WAITING_APPROVAL | 符合预期 | 1 | 0 |
+| S6-012 | llm_schema_healing | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
 | S6-013 | llm_schema_healing | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
 | S6-014 | llm_schema_healing | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
 | S6-015 | llm_schema_healing | FAILED | FAILED | FAILED | 符合预期 | 0 | 0 |
@@ -83,9 +87,9 @@
 
 | 用例 | 场景 | 期望终态 | 实际终态 | 判定 |
 | --- | --- | --- | --- | --- |
-| S1-008 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
-| S1-014 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
-| S1-020 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S1-002 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S1-004 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
+| S1-010 | dag_parallel_critic | SUCCEEDED | SUCCEEDED | 符合预期 |
 | S3-001 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
 | S3-002 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
 | S3-003 | transient_fault | SUCCEEDED | SUCCEEDED | 符合预期 |
@@ -108,6 +112,7 @@
 | S4-012 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
 | S4-013 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
 | S4-014 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
+| S4-019 | saga_compensation | ROLLED_BACK | ROLLED_BACK | 符合预期 |
 | S6-001 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
 | S6-002 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
 | S6-003 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
@@ -119,14 +124,15 @@
 | S6-009 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
 | S6-010 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
 | S6-011 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
-| S6-012 | llm_schema_healing | SUCCEEDED | SUCCEEDED | 符合预期 |
 
 ## 5. 指标口径说明
 
-- **端到端通过率**：每条用例的断言（运行状态、节点状态、补偿顺序、幂等副作用计数等）全部满足才算通过。
+- **端到端通过率**：每条用例的断言（运行状态、节点状态、补偿顺序、幂等副作用计数等）全部满足才算通过。评测脚本遇到未实现的断言键会直接判失败，不会静默跳过。
 - **工作流真实成功率**：运行最终状态为 SUCCEEDED 的比例。其余用例按设计必须失败 / 回滚 / 被审批拦截，所以该值天然小于 100%，用于避免自欺欺人的满分。
 - **硬边界用例**：引擎必须**不能**报成功的一类用例（不可恢复错误、不可逆动作、补偿失败、审批驳回、不可自愈的 Schema 违例）。占比控制在 20%-25%，确保评测集不是清一色的 happy path。
 - **故障注入用例**：通过确定性故障注入器制造网络/限流/服务端错误、补偿失败、畸形 JSON、幻觉动作名等故障的用例。
+- **不可重试错误快失败准确率**：注入了不可重试故障（业务违例 / 参数非法 / 鉴权失败）的节点，必须一次都不重试并以不可重试错误类型失败的比例。
+- **Schema 自愈成功率 / 幻觉动作修复率**：注入了畸形 JSON、缺字段或幻觉动作名的节点，最终被修复并成功的比例。
 
 ---
 

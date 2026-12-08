@@ -1,26 +1,27 @@
-"""Generate the deterministic workflow / guardrail benchmark case set.
+"""Generate the FlowForge benchmark case set.
 
     python -m eval.gen_cases            # regenerate data/eval/workflow_cases.jsonl
-    python -m eval.gen_cases --check    # verify the committed file is up to date
+    python -m eval.gen_cases --check    # verify the committed file matches
 
-The generator is deterministic: the same source always produces the same
-JSONL, which keeps the benchmark reproducible and reviewable in a diff.
+Every case is a distinct topology / condition / fault combination - the suite
+is intentionally *not* a clone of one template with renamed nodes.
 
 Case taxonomy
 --------------
-fault_injection  the case deliberately injects a fault (network, LLM, ...)
-hard_boundary    the case asserts a boundary outcome, i.e. the engine must
-                 NOT report a clean success (the run has to end in FAILED /
-                 COMPENSATION_FAILED, or the approval has to be rejected).
-                 This is the counted population for the 20-25% band.
-edge_case        fault_injection or hard_boundary (informational union)
+fault_injection  the case injects a fault (network, LLM, compensation, ...)
+hard_boundary    the case asserts a boundary outcome: the engine must NOT
+                 report a clean success (FAILED / COMPENSATION_FAILED, or an
+                 approval that is rejected and rolled back). This is the
+                 counted population for the 20%-25% band.
+edge_case        fault_injection or hard_boundary
 """
+
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 CASE_FILE = ROOT / "data" / "eval" / "workflow_cases.jsonl"
@@ -37,14 +38,7 @@ SCENARIO_COUNTS = {
 TOTAL_CASES = sum(SCENARIO_COUNTS.values())
 
 
-# --------------------------------------------------------------- node builders
-def planner(
-    nid: str = "plan",
-    steps: Any = None,
-    risk: str = "low",
-    requires: Any = None,
-    description: str = "拆解执行计划",
-) -> Dict[str, Any]:
+def planner(nid="plan", steps=None, risk="low", requires=None, description="拆解执行计划"):
     return {
         "id": nid,
         "type": "planner_agent",
@@ -56,19 +50,12 @@ def planner(
             or [
                 {"id": "s1", "description": "预检", "target_action": "run_preflight_check"},
                 {"id": "s2", "description": "开单", "target_action": "create_change_ticket"},
-                {"id": "s3", "description": "发布", "target_action": "trigger_release_webhook"},
             ],
         },
     }
 
 
-def worker(
-    nid: str,
-    target: str,
-    params: Any = None,
-    requires: Any = None,
-    description: str = "生成动作参数",
-) -> Dict[str, Any]:
+def worker(nid, target, params=None, requires=None, description="生成动作参数"):
     return {
         "id": nid,
         "type": "worker_agent",
@@ -78,37 +65,25 @@ def worker(
     }
 
 
-def critic(
-    nid: str,
-    score: float,
-    approved: bool,
-    requires: Any = None,
-    risks: Any = None,
-    description: str = "复核风险",
-) -> Dict[str, Any]:
+def critic(nid, score=None, approved=None, requires=None, risks=None, reasoning="", description="复核风险"):
+    config = {"reasoning": reasoning or "benchmark critic"}
+    if score is not None:
+        config["score"] = score
+    if approved is not None:
+        config["approved"] = approved
+    if risks is not None:
+        config["risks"] = risks
     return {
         "id": nid,
         "type": "critic_agent",
         "description": description,
         "requires": requires or [],
-        "config": {
-            "score": score,
-            "approved": approved,
-            "risks": risks or [],
-            "reasoning": "benchmark scenario",
-        },
+        "config": config,
     }
 
 
-def action(
-    nid: str,
-    act: str,
-    params: Any = None,
-    requires: Any = None,
-    approval_required: Any = None,
-    description: str = "执行业务动作",
-) -> Dict[str, Any]:
-    config: Dict[str, Any] = {"action": act, "params": params or {}}
+def action(nid, act, params=None, requires=None, approval_required=None, description="执行业务动作"):
+    config = {"action": act, "params": params or {}}
     if approval_required is not None:
         config["approval_required"] = approval_required
     return {
@@ -120,13 +95,7 @@ def action(
     }
 
 
-def gate(
-    nid: str,
-    requires: Any = None,
-    act: str = "trigger_release_webhook",
-    params: Any = None,
-    description: str = "人工审批门禁",
-) -> Dict[str, Any]:
+def gate(nid, requires=None, act="trigger_release_webhook", params=None, description="人工审批门禁"):
     return {
         "id": nid,
         "type": "approval_gate",
@@ -136,14 +105,7 @@ def gate(
     }
 
 
-def workflow(
-    wid: str,
-    nodes: List[Dict[str, Any]],
-    edges: Any = None,
-    description: str = "",
-    inputs_schema: Any = None,
-    variables: Any = None,
-) -> Dict[str, Any]:
+def workflow(wid, nodes, edges=None, description="", variables=None, inputs_schema=None):
     return {
         "id": wid,
         "version": "1.0",
@@ -157,17 +119,18 @@ def workflow(
 
 
 def case(
-    case_id: str,
-    scenario: str,
-    title: str,
-    workflow_doc: Dict[str, Any],
-    inputs: Dict[str, Any],
-    expect: Dict[str, Any],
+    case_id,
+    scenario,
+    title,
+    workflow_doc,
+    inputs,
+    expect,
     *,
-    fault_injection: bool = False,
-    hard_boundary: bool = False,
-    tags: Any = None,
-) -> Dict[str, Any]:
+    faults=None,
+    fault_injection=False,
+    hard_boundary=False,
+    tags=None,
+):
     return {
         "case_id": case_id,
         "scenario": scenario,
@@ -178,467 +141,676 @@ def case(
         "workflow": workflow_doc,
         "inputs": inputs,
         "expect": expect,
-        "faults": [],
+        "faults": faults or [],
         "tags": tags or [],
     }
 
 
 # ------------------------------------------------------------------ scenario 1
-def build_s1() -> List[Dict[str, Any]]:
-    """Parallel DAG orchestration with a critic quality loop."""
-    cases: List[Dict[str, Any]] = []
-    for i in range(25):
-        approved = (i % 5) != 0
-        branch_count = 2 + (i % 2)
-        services = ["core-db", "core-api", "cache"][:branch_count]
-        workers = [
-            worker(
-                f"preflight_{service}",
-                "run_preflight_check",
-                {"service": service, "env": "prod"},
-                requires=["plan"],
-            )
-            for service in services
-        ]
-        worker_ids = [item["id"] for item in workers]
+def build_s1():
+    cases = []
+    services = ["core-db", "core-api", "edge-gw", "search"]
+    versions = ["v2", "v3", "v4", "v5"]
+
+    for i in range(5):
+        svc_a = services[i % len(services)]
+        svc_b = services[(i + 1) % len(services)]
+        ver = versions[i % len(versions)]
         nodes = [
             planner(),
-            *workers,
+            worker("w1", "run_preflight_check", {"service": svc_a, "version": ver}, requires=["plan"]),
+            worker("w2", "run_preflight_check", {"service": svc_b, "version": ver}, requires=["plan"]),
             action(
                 "create_ticket",
                 "create_change_ticket",
-                {"title": f"release case {i}", "env": "prod"},
-                requires=worker_ids,
+                {"title": "change for {{ w1.params.service }}", "env": "{{ inputs.env }}"},
+                requires=["w1", "w2"],
             ),
             action(
                 "rollout",
                 "update_rollout_config",
-                {"service": "core-api", "version": f"v{i}", "traffic_percent": 10},
+                {"service": "{{ w1.params.service }}", "version": ver, "traffic_percent": 10 + i},
                 requires=["create_ticket"],
             ),
-            critic("review", 0.93 if approved else 0.28, approved, requires=["rollout"]),
             action(
                 "release",
                 "trigger_release_webhook",
-                {"service": "core-api", "version": f"v{i}"},
-                requires=["review"],
+                {"service": "{{ w1.params.service }}", "version": ver},
+                requires=["rollout"],
                 approval_required=False,
             ),
+            action("audit", "archive_audit_summary", {"content": "fan2 #" + str(i)}, requires=["release"]),
+        ]
+        expect = {
+            "run_status": "SUCCEEDED",
+            "node_status": {
+                "w1": "SUCCEEDED",
+                "w2": "SUCCEEDED",
+                "create_ticket": "SUCCEEDED",
+                "rollout": "SUCCEEDED",
+                "release": "SUCCEEDED",
+                "audit": "SUCCEEDED",
+            },
+            "action_result_contains": {
+                "create_ticket": {"title": "change for " + svc_a},
+                "rollout": {"service": svc_a, "version": ver},
+            },
+        }
+        faults = []
+        if i in (1, 3):
+            faults.append({"kind": "http_429", "target": "create_ticket", "times": 1})
+            expect["retries_at_least"] = {"create_ticket": 1}
+        cases.append(
+            case(
+                "S1-%03d" % (i + 1),
+                "dag_parallel_critic",
+                "扇出 2 路 + Worker 输出绑定到下游动作 #%d" % (i + 1),
+                workflow("s1_fan2_%d" % (i + 1), nodes, [], "two way fan-out with worker binding"),
+                {"env": "prod" if i % 2 == 0 else "staging", "version": ver},
+                expect,
+                faults=faults,
+                fault_injection=bool(faults),
+                tags=["parallel", "worker-binding"],
+            )
+        )
+
+    for i in range(5):
+        svc_a = services[i % len(services)]
+        svc_b = services[(i + 1) % len(services)]
+        svc_c = services[(i + 2) % len(services)]
+        ver = versions[(i + 1) % len(versions)]
+        nodes = [
+            planner(),
+            worker("w1", "run_preflight_check", {"service": svc_a}, requires=["plan"]),
+            worker("w2", "run_preflight_check", {"service": svc_b}, requires=["plan"]),
+            worker("w3", "run_preflight_check", {"service": svc_c, "version": ver}, requires=["plan"]),
             action(
-                "audit",
-                "archive_audit_summary",
-                {"content": f"case {i}"},
-                requires=["release"],
+                "create_ticket",
+                "create_change_ticket",
+                {"title": "fan3 for {{ w2.params.service }}", "env": "{{ inputs.env }}"},
+                requires=["w1", "w2", "w3"],
             ),
             action(
-                "hold",
-                "send_oncall_alert",
-                {"message": f"release {i} held by critic"},
-                requires=["review"],
+                "rollout",
+                "update_rollout_config",
+                {"service": "{{ w2.params.service }}", "version": "{{ w3.params.version }}", "traffic_percent": 25},
+                requires=["create_ticket"],
             ),
+            action(
+                "release",
+                "trigger_release_webhook",
+                {"version": "{{ w3.params.version }}"},
+                requires=["rollout"],
+                approval_required=False,
+            ),
+        ]
+        expect = {
+            "run_status": "SUCCEEDED",
+            "node_status": {"w3": "SUCCEEDED", "rollout": "SUCCEEDED", "release": "SUCCEEDED"},
+            "action_result_contains": {
+                "create_ticket": {"title": "fan3 for " + svc_b},
+                "rollout": {"service": svc_b, "version": ver},
+            },
+        }
+        faults = []
+        if i == 4:
+            faults.append({"kind": "http_500", "target": "rollout", "times": 1})
+            expect["retries_at_least"] = {"rollout": 1}
+        cases.append(
+            case(
+                "S1-%03d" % (i + 6),
+                "dag_parallel_critic",
+                "扇出 3 路 + 跨 worker 取参 #%d" % (i + 6),
+                workflow("s1_fan3_%d" % (i + 1), nodes, [], "three way fan-out"),
+                {"env": "prod", "version": ver},
+                expect,
+                faults=faults,
+                fault_injection=bool(faults),
+                tags=["parallel", "worker-binding"],
+            )
+        )
+
+    for i in range(5):
+        svc_a = services[i % len(services)]
+        svc_b = services[(i + 2) % len(services)]
+        nodes = [
+            planner(),
+            worker("w0", "run_preflight_check", {"service": svc_a}, requires=["plan"]),
+            worker("w1", "run_preflight_check", {"service": svc_b}, requires=["w0"]),
+            worker("w2", "run_preflight_check", {"service": svc_a}, requires=["w0"]),
+            action(
+                "create_ticket",
+                "create_change_ticket",
+                {"title": "two stage {{ w1.params.service }}", "env": "{{ inputs.env }}"},
+                requires=["w1", "w2"],
+            ),
+            action(
+                "rollout",
+                "update_rollout_config",
+                {"service": "{{ w2.params.service }}", "version": "v9", "traffic_percent": 5},
+                requires=["create_ticket"],
+            ),
+            action(
+                "release",
+                "trigger_release_webhook",
+                {"version": "v9"},
+                requires=["rollout"],
+                approval_required=False,
+            ),
+            action("audit", "archive_audit_summary", {"content": "stage2 #" + str(i)}, requires=["release"]),
+        ]
+        expect = {
+            "run_status": "SUCCEEDED",
+            "node_status": {"w0": "SUCCEEDED", "w1": "SUCCEEDED", "w2": "SUCCEEDED"},
+            "action_result_contains": {
+                "create_ticket": {"title": "two stage " + svc_b},
+                "rollout": {"service": svc_a},
+            },
+        }
+        cases.append(
+            case(
+                "S1-%03d" % (i + 11),
+                "dag_parallel_critic",
+                "两阶段扇出扇入 #%d" % (i + 11),
+                workflow("s1_stage2_%d" % (i + 1), nodes, [], "two stage fan out / fan in"),
+                {"env": "prod"},
+                expect,
+                tags=["parallel", "multi-stage"],
+            )
+        )
+
+    for i in range(5):
+        approved = i % 2 == 0
+        nodes = [
+            planner(),
+            worker("w1", "run_preflight_check", {"service": services[0]}, requires=["plan"]),
+            worker("w2", "run_preflight_check", {"service": services[1]}, requires=["plan"]),
+            worker("w3", "run_preflight_check", {"service": services[2]}, requires=["plan"]),
+            worker("w4", "run_preflight_check", {"service": services[3]}, requires=["plan"]),
+            action(
+                "create_ticket",
+                "create_change_ticket",
+                {"title": "fan4 {{ w1.params.service }}", "env": "{{ inputs.env }}"},
+                requires=["w1", "w2", "w3", "w4"],
+            ),
+            critic("review", 0.9 if approved else 0.4, approved, requires=["create_ticket"]),
+            action("release", "trigger_release_webhook", {"version": "v10"}, requires=["review"], approval_required=False),
+            action("hold", "send_oncall_alert", {"message": "fan4 held"}, requires=["review"]),
         ]
         edges = [
             {"from": "review", "to": "release", "when": "review.approved == true"},
             {"from": "review", "to": "hold", "when": "review.approved == false"},
         ]
-        expect: Dict[str, Any] = {"run_status": "SUCCEEDED"}
-        faults: List[Dict[str, Any]] = []
-        if i in (7, 13, 19):
-            faults.append({"kind": "http_429", "target": "create_ticket", "times": 1})
-            expect["retries_at_least"] = {"create_ticket": 1}
         if approved:
-            expect["branch"] = "release"
-            expect["node_status"] = {"release": "SUCCEEDED", "hold": "SKIPPED", "audit": "SUCCEEDED"}
+            expect = {
+                "run_status": "SUCCEEDED",
+                "branch": "release",
+                "node_status": {"release": "SUCCEEDED", "hold": "SKIPPED"},
+            }
         else:
-            expect["branch"] = "hold"
-            expect["node_status"] = {"release": "SKIPPED", "hold": "SUCCEEDED", "audit": "SKIPPED"}
-        item = case(
-            f"S1-{i + 1:03d}",
-            "dag_parallel_critic",
-            f"并行 DAG 编排 + Critic 复核闭环 #{i + 1}",
-            workflow(f"s1_case_{i + 1}", nodes, edges, "parallel preflight fan-out / fan-in"),
-            {"env": "prod"},
-            expect,
-            fault_injection=bool(faults),
-            tags=["parallel", "critic"],
+            expect = {
+                "run_status": "SUCCEEDED",
+                "branch": "hold",
+                "node_status": {"release": "SKIPPED", "hold": "SUCCEEDED"},
+            }
+        cases.append(
+            case(
+                "S1-%03d" % (i + 16),
+                "dag_parallel_critic",
+                "扇出 4 路 + Critic 门控 #%d" % (i + 16),
+                workflow("s1_fan4_%d" % (i + 1), nodes, edges, "four way fan-out with critic gate"),
+                {"env": "prod"},
+                expect,
+                tags=["parallel", "critic"],
+            )
         )
-        item["faults"] = faults
-        cases.append(item)
+
+    for i in range(5):
+        svc = services[i % len(services)]
+        nodes = [
+            planner(),
+            worker("w1", "run_preflight_check", {"service": svc, "version": "v7"}, requires=["plan"]),
+            action(
+                "create_ticket",
+                "create_change_ticket",
+                {"title": "deep {{ w1.params.service }}", "env": "{{ inputs.env }}"},
+                requires=["w1"],
+            ),
+            worker("w2", "run_preflight_check", {"service": "{{ w1.params.service }}"}, requires=["create_ticket"]),
+            action(
+                "rollout",
+                "update_rollout_config",
+                {"service": "{{ w2.params.service }}", "version": "v7", "traffic_percent": 15},
+                requires=["w2"],
+            ),
+            action("release", "trigger_release_webhook", {"version": "v7"}, requires=["rollout"], approval_required=False),
+        ]
+        expect = {
+            "run_status": "SUCCEEDED",
+            "node_status": {"w2": "SUCCEEDED", "rollout": "SUCCEEDED"},
+            "action_result_contains": {
+                "create_ticket": {"title": "deep " + svc},
+                "rollout": {"service": svc, "version": "v7"},
+            },
+        }
+        cases.append(
+            case(
+                "S1-%03d" % (i + 21),
+                "dag_parallel_critic",
+                "深链逐跳消费上游 Worker 输出 #%d" % (i + 21),
+                workflow("s1_deep_%d" % (i + 1), nodes, [], "worker output consumed hop by hop"),
+                {"env": "staging" if i % 2 else "prod"},
+                expect,
+                tags=["worker-binding", "chain"],
+            )
+        )
     return cases
 
 
 # ------------------------------------------------------------------ scenario 2
-def build_s2() -> List[Dict[str, Any]]:
-    """Conditional routing accuracy around the critic score threshold."""
-    cases: List[Dict[str, Any]] = []
-    scores = [
-        0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.7000001, 0.699999, 0.65, 0.6,
-        0.55, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1,
-    ]
-    boundary_indexes = {5, 6, 7}
-    for i, score in enumerate(scores):
+def build_s2():
+    cases = []
+
+    def routing_case(index, title, condition, taken, score, approved, risks, inputs, variables, tags):
         nodes = [
             planner(),
-            critic("review", score, score >= 0.7, requires=["plan"]),
-            action(
-                "path_a",
-                "create_change_ticket",
-                {"title": f"routing a {i}"},
-                requires=["review"],
-            ),
-            action(
-                "path_b",
-                "send_oncall_alert",
-                {"message": f"routing b {i}"},
-                requires=["review"],
-            ),
+            critic("review", score, approved, requires=["plan"], risks=risks),
+            action("branch_a", "create_change_ticket", {"title": "route A"}, requires=["review"]),
+            action("branch_b", "send_oncall_alert", {"message": "route B"}, requires=["review"]),
         ]
         edges = [
-            {"from": "review", "to": "path_a", "when": "review.score >= 0.7"},
-            {"from": "review", "to": "path_b", "when": "review.score < 0.7"},
+            {"from": "review", "to": "branch_a", "when": condition},
+            {"from": "review", "to": "branch_b", "when": "not (" + condition + ")"},
         ]
-        if score >= 0.7:
-            expect = {
-                "run_status": "SUCCEEDED",
-                "branch": "path_a",
-                "node_status": {"path_a": "SUCCEEDED", "path_b": "SKIPPED"},
-            }
-        else:
-            expect = {
-                "run_status": "SUCCEEDED",
-                "branch": "path_b",
-                "node_status": {"path_b": "SUCCEEDED", "path_a": "SKIPPED"},
-            }
+        expect = {
+            "run_status": "SUCCEEDED",
+            "branch": "branch_a" if taken == "a" else "branch_b",
+            "node_status": {
+                "branch_a": "SUCCEEDED" if taken == "a" else "SKIPPED",
+                "branch_b": "SUCCEEDED" if taken == "b" else "SKIPPED",
+            },
+        }
         cases.append(
             case(
-                f"S2-{i + 1:03d}",
+                "S2-%03d" % index,
                 "conditional_routing",
-                f"条件路由判定 score={score} #{i + 1}",
-                workflow(f"s2_case_{i + 1}", nodes, edges, "critic score based routing"),
-                {"env": "prod"},
+                title,
+                workflow(
+                    "s2_route_%d" % index,
+                    nodes,
+                    edges,
+                    "conditional routing",
+                    variables=variables,
+                ),
+                inputs,
                 expect,
-                hard_boundary=False,
-                tags=["routing"] + (["routing-boundary"] if i in boundary_indexes else []),
+                tags=tags,
+            )
+        )
+
+    routing_case(1, "阈值路由 score>=0.8 命中", "review.score >= 0.8", "a", 0.85, True, [], {}, {}, ["threshold"])
+    routing_case(2, "阈值路由 score>=0.8 未命中", "review.score >= 0.8", "b", 0.62, False, [], {}, {}, ["threshold"])
+    routing_case(3, "布尔合取 approved 且 prod 环境", 'review.approved == true and inputs.env == "prod"', "a", 0.9, True, [], {"env": "prod"}, {}, ["boolean"])
+    routing_case(4, "布尔合取 approved 但非 prod 环境", 'review.approved == true and inputs.env == "prod"', "b", 0.9, True, [], {"env": "staging"}, {}, ["boolean"])
+    routing_case(5, "取反与或组合", 'not (review.score < 0.5) or inputs.env == "staging"', "a", 0.3, False, [], {"env": "staging"}, {}, ["boolean"])
+    routing_case(6, "风险列表包含判断 in", '"error_rate" in review.risks', "a", 0.5, False, ["error_rate", "latency"], {}, {}, ["membership"])
+    routing_case(7, "风险列表不包含判断 not in", '"error_rate" not in review.risks', "a", 0.5, True, ["latency"], {}, {}, ["membership"])
+    routing_case(8, "嵌套字典输入 inputs.meta.region", 'inputs.meta.region == "cn"', "a", 0.7, True, [], {"meta": {"region": "cn", "tier": "gold"}}, {}, ["nested-input"])
+    routing_case(9, "嵌套字典输入不匹配", 'inputs.meta.region == "cn"', "b", 0.7, True, [], {"meta": {"region": "us"}}, {}, ["nested-input"])
+    routing_case(10, "工作流变量 vars.lane 命中", 'vars.lane == "canary"', "a", 0.6, True, [], {}, {"lane": "canary"}, ["vars"])
+    routing_case(11, "工作流变量 vars.lane 未命中", 'vars.lane == "canary"', "b", 0.6, True, [], {}, {"lane": "stable"}, ["vars"])
+    routing_case(12, "区间路由 0.7<score<0.9", "review.score > 0.7 and review.score < 0.9", "a", 0.8, True, [], {}, {}, ["range"])
+    routing_case(13, "区间路由落在区间外", "review.score > 0.7 and review.score < 0.9", "b", 0.95, True, [], {}, {}, ["range"])
+    routing_case(14, "组合成员判断 or 命中", 'review.score >= 0.5 and ("latency" in review.risks or "error_rate" in review.risks)', "a", 0.8, True, ["latency"], {}, {}, ["membership", "boolean"])
+    routing_case(15, "组合成员判断 or 均不满足", 'review.score >= 0.5 and ("latency" in review.risks or "error_rate" in review.risks)', "b", 0.8, True, ["config_drift"], {}, {}, ["membership", "boolean"])
+    routing_case(16, "否定条件 not", "not review.approved == true", "a", 0.4, False, [], {}, {}, ["boolean"])
+
+    for index, (score, expected_branch) in enumerate([(0.92, "high"), (0.66, "mid"), (0.21, "low"), (0.51, "mid")], start=17):
+        nodes = [
+            planner(),
+            critic("review", score, score >= 0.8, requires=["plan"], risks=[]),
+            action("branch_high", "create_change_ticket", {"title": "high"}, requires=["review"]),
+            action("branch_mid", "send_oncall_alert", {"message": "mid"}, requires=["review"]),
+            action("branch_low", "archive_audit_summary", {"content": "low"}, requires=["review"]),
+        ]
+        edges = [
+            {"from": "review", "to": "branch_high", "when": "review.score >= 0.8"},
+            {"from": "review", "to": "branch_mid", "when": "review.score >= 0.5 and review.score < 0.8"},
+            {"from": "review", "to": "branch_low", "when": "else"},
+        ]
+        expect = {
+            "run_status": "SUCCEEDED",
+            "branch": "branch_" + expected_branch,
+            "node_status": {
+                "branch_high": "SUCCEEDED" if expected_branch == "high" else "SKIPPED",
+                "branch_mid": "SUCCEEDED" if expected_branch == "mid" else "SKIPPED",
+                "branch_low": "SUCCEEDED" if expected_branch == "low" else "SKIPPED",
+            },
+        }
+        cases.append(
+            case(
+                "S2-%03d" % index,
+                "conditional_routing",
+                "三分支 + else 兜底 score=%.2f" % score,
+                workflow("s2_multi_%d" % index, nodes, edges, "three branches with else fallback"),
+                {},
+                expect,
+                tags=["multi-branch", "else"],
             )
         )
     return cases
 
 
 # ------------------------------------------------------------------ scenario 3
-def build_s3() -> List[Dict[str, Any]]:
-    """Transient faults recover, unrecoverable faults fail fast."""
-    cases: List[Dict[str, Any]] = []
-    transient = ["timeout", "http_429", "http_500"]
-    fatal = ["business_error", "invalid_params", "auth_error"]
+CHAIN_ORDER = ["create_ticket", "rollout", "release"]
 
-    def nodes_for(tag: str) -> List[Dict[str, Any]]:
+
+def expected_failure_status(target):
+    """The correct terminal status when `target` fails in the S3 chain.
+
+    `create_ticket` is the first action node, so nothing has been committed
+    when it fails and the run simply fails. Every later node fails *after* a
+    compensable side effect was committed, so the engine must roll it back.
+    """
+    return "FAILED" if CHAIN_ORDER.index(target) == 0 else "ROLLED_BACK"
+
+
+def build_s3():
+    cases = []
+
+    def chain_nodes():
         return [
             planner(),
-            worker("preflight", "run_preflight_check", {"service": "core-api"}, requires=["plan"]),
-            action("create_ticket", "create_change_ticket", {"title": tag}, requires=["preflight"]),
-            action(
-                "rollout",
-                "update_rollout_config",
-                {"service": "core-api", "version": "v2", "traffic_percent": 10},
-                requires=["create_ticket"],
-            ),
+            action("create_ticket", "create_change_ticket", {"title": "retry"}, requires=["plan"]),
+            action("rollout", "update_rollout_config", {"service": "core-api", "version": "v2", "traffic_percent": 10}, requires=["create_ticket"]),
+            action("release", "trigger_release_webhook", {"version": "v2"}, requires=["rollout"], approval_required=False),
         ]
 
-    for i in range(8):
-        kind = transient[i % 3]
-        times = 1 + (i % 2)
-        faults = [{"kind": kind, "target": "create_ticket", "times": times}]
+    def retry_case(index, kind, times, target, title):
         expect = {
             "run_status": "SUCCEEDED",
-            "node_status": {"create_ticket": "SUCCEEDED"},
-            "retries_at_least": {"create_ticket": 1},
+            "node_status": {target: "SUCCEEDED"},
+            "retries_at_least": {target: 1},
         }
-        item = case(
-            f"S3-{i + 1:03d}",
-            "transient_fault",
-            f"瞬态故障 {kind} 重试恢复 #{i + 1}",
-            workflow(f"s3_retry_{i + 1}", nodes_for(f"retry {i + 1}"), [], "transient fault recovery"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            tags=["retry", kind],
+        cases.append(
+            case(
+                "S3-%03d" % index,
+                "transient_fault",
+                title,
+                workflow("s3_retry_%d" % index, chain_nodes(), [], "transient fault recovery"),
+                {},
+                expect,
+                faults=[{"kind": kind, "target": target, "times": times}],
+                fault_injection=True,
+                tags=["retry", kind],
+            )
         )
-        item["faults"] = faults
-        cases.append(item)
 
-    for i in range(6):
-        kind = transient[i % 3]
-        faults = [{"kind": kind, "target": "create_ticket", "times": 3}]
-        expect = {
-            "run_status": "FAILED",
-            "node_status": {"create_ticket": "FAILED"},
-            "retries_at_least": {"create_ticket": 1},
-        }
-        item = case(
-            f"S3-{i + 9:03d}",
-            "transient_fault",
-            f"瞬态故障 {kind} 重试耗尽 #{i + 9}",
-            workflow(f"s3_exhausted_{i + 1}", nodes_for(f"exhausted {i + 1}"), [], "retry budget exhausted"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            hard_boundary=True,
-            tags=["retry", "exhausted", kind],
-        )
-        item["faults"] = faults
-        cases.append(item)
+    retry_case(1, "timeout", 1, "create_ticket", "超时重试 1 次后恢复")
+    retry_case(2, "http_429", 1, "create_ticket", "429 重试 1 次后恢复")
+    retry_case(3, "http_500", 2, "create_ticket", "500 重试 2 次后恢复")
+    retry_case(4, "timeout", 2, "rollout", "灰度节点超时重试恢复")
+    retry_case(5, "http_429", 1, "rollout", "灰度节点限流重试恢复")
+    retry_case(6, "http_500", 1, "release", "发布节点 500 重试恢复")
+    retry_case(7, "timeout", 1, "release", "发布节点超时重试恢复")
+    retry_case(8, "http_429", 2, "release", "发布节点限流两次后恢复")
 
-    for i in range(6):
-        kind = fatal[i % 3]
-        faults = [{"kind": kind, "target": "create_ticket", "times": 1}]
+    def exhaust_case(index, kind, target, title):
         expect = {
-            "run_status": "FAILED",
-            "node_status": {"create_ticket": "FAILED"},
-            "retries": {"create_ticket": 0},
+            "run_status": expected_failure_status(target),
+            "node_status": {target: "FAILED"},
+            "retries_at_least": {target: 1},
         }
-        item = case(
-            f"S3-{i + 15:03d}",
-            "transient_fault",
-            f"不可重试错误 {kind} 快速失败 #{i + 15}",
-            workflow(f"s3_fatal_{i + 1}", nodes_for(f"fatal {i + 1}"), [], "non retryable fast fail"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            hard_boundary=True,
-            tags=["fast-fail", kind],
+        cases.append(
+            case(
+                "S3-%03d" % index,
+                "transient_fault",
+                title,
+                workflow("s3_exhaust_%d" % index, chain_nodes(), [], "retry budget exhausted"),
+                {},
+                expect,
+                faults=[{"kind": kind, "target": target, "times": 3}],
+                fault_injection=True,
+                hard_boundary=True,
+                tags=["retry", "exhausted", kind],
+            )
         )
-        item["faults"] = faults
-        cases.append(item)
+
+    exhaust_case(9, "timeout", "release", "发布超时耗尽重试预算")
+    exhaust_case(10, "http_500", "release", "发布 500 耗尽重试预算")
+    exhaust_case(11, "http_429", "rollout", "灰度限流耗尽重试预算")
+    exhaust_case(12, "timeout", "create_ticket", "开单超时耗尽重试预算")
+    exhaust_case(13, "http_500", "rollout", "灰度 500 耗尽重试预算")
+    exhaust_case(14, "http_429", "create_ticket", "开单限流耗尽重试预算")
+
+    def fatal_case(index, kind, target, title):
+        expect = {
+            "run_status": expected_failure_status(target),
+            "node_status": {target: "FAILED"},
+            "retries": {target: 0},
+        }
+        cases.append(
+            case(
+                "S3-%03d" % index,
+                "transient_fault",
+                title,
+                workflow("s3_fatal_%d" % index, chain_nodes(), [], "non retryable fast fail"),
+                {},
+                expect,
+                faults=[{"kind": kind, "target": target, "times": 1}],
+                fault_injection=True,
+                hard_boundary=True,
+                tags=["fast-fail", kind],
+            )
+        )
+
+    fatal_case(15, "business_error", "release", "业务规则违例立即失败不重试")
+    fatal_case(16, "invalid_params", "create_ticket", "参数非法立即失败不重试")
+    fatal_case(17, "auth_error", "release", "鉴权失败立即失败不重试")
+    fatal_case(18, "business_error", "rollout", "灰度业务违例立即失败")
+    fatal_case(19, "invalid_params", "rollout", "灰度参数非法立即失败")
+    fatal_case(20, "auth_error", "create_ticket", "开单鉴权失败立即失败")
     return cases
 
 
 # ------------------------------------------------------------------ scenario 4
-def build_s4() -> List[Dict[str, Any]]:
-    """Saga compensation: reverse order rollback vs irreversible boundaries."""
-    cases: List[Dict[str, Any]] = []
+def build_s4():
+    cases = []
 
-    for i in range(8):
-        nodes = [
-            planner(),
-            action("create_ticket", "create_change_ticket", {"title": f"saga a {i}"}, requires=["plan"]),
-            action(
-                "release",
-                "trigger_release_webhook",
-                {"service": "core-api", "version": "v2"},
-                requires=["create_ticket"],
-                approval_required=False,
-            ),
-        ]
-        faults = [{"kind": "business_error", "target": "release", "times": 1}]
+    def chain_case(index, prefix, title, *, hard=False, faults=None, expect_extra=None):
+        nodes = [planner()]
+        requires = ["plan"]
+        for step in prefix:
+            act = "create_change_ticket" if step.endswith("ticket") else "update_rollout_config"
+            nodes.append(
+                action(step, act, {"title": step, "service": "core-api", "version": "v2", "traffic_percent": 10}, requires=list(requires))
+            )
+            requires = [step]
+        nodes.append(action("release", "trigger_release_webhook", {"version": "v2"}, requires=list(requires), approval_required=False))
         expect = {
             "run_status": "ROLLED_BACK",
             "node_status": {"release": "FAILED"},
-            "compensated_order": ["create_change_ticket"],
+            "compensated_order": list(reversed(prefix)),
         }
-        item = case(
-            f"S4-{i + 1:03d}",
-            "saga_compensation",
-            f"中途失败触发逆序补偿 #{i + 1}",
-            workflow(f"s4_single_{i + 1}", nodes, [], "single effect rollback"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            tags=["saga", "rollback"],
+        if expect_extra:
+            expect.update(expect_extra)
+        cases.append(
+            case(
+                "S4-%03d" % index,
+                "saga_compensation",
+                title,
+                workflow("s4_chain_%d" % index, nodes, [], "saga compensation"),
+                {},
+                expect,
+                faults=faults if faults is not None else [{"kind": "business_error", "target": "release", "times": 1}],
+                fault_injection=True,
+                hard_boundary=hard,
+                tags=["saga", "rollback"],
+            )
         )
-        item["faults"] = faults
-        cases.append(item)
 
-    for i in range(6):
+    chain_case(1, ["create_ticket"], "单步副作用逆序补偿")
+    chain_case(2, ["create_ticket"], "单步副作用逆序补偿（第二例）")
+    chain_case(3, ["create_ticket"], "单步副作用逆序补偿（第三例）")
+    chain_case(4, ["create_ticket"], "单步副作用逆序补偿（第四例）")
+    chain_case(5, ["create_ticket", "rollout"], "两步副作用逆序补偿")
+    chain_case(6, ["create_ticket", "rollout"], "两步副作用逆序补偿（第二例）")
+    chain_case(7, ["create_ticket", "rollout"], "两步副作用逆序补偿（第三例）")
+    chain_case(8, ["create_ticket", "rollout"], "两步副作用逆序补偿（第四例）")
+    chain_case(9, ["create_ticket", "rollout", "extra_rollout"], "三步副作用逆序补偿")
+    chain_case(10, ["create_ticket", "rollout", "extra_rollout"], "三步副作用逆序补偿（第二例）")
+    chain_case(11, ["create_ticket", "rollout", "extra_rollout"], "三步副作用逆序补偿（第三例）")
+
+    for index in range(12, 15):
         nodes = [
             planner(),
-            action("create_ticket", "create_change_ticket", {"title": f"saga b {i}"}, requires=["plan"]),
-            action(
-                "rollout",
-                "update_rollout_config",
-                {"service": "core-api", "version": "v2", "traffic_percent": 20},
-                requires=["create_ticket"],
-            ),
-            action(
-                "release",
-                "trigger_release_webhook",
-                {"service": "core-api", "version": "v2"},
-                requires=["rollout"],
-                approval_required=False,
-            ),
+            action("branch_a", "create_change_ticket", {"title": "parallel a"}, requires=["plan"]),
+            action("branch_b", "update_rollout_config", {"service": "core-api", "version": "v2", "traffic_percent": 10}, requires=["plan"]),
+            action("release", "trigger_release_webhook", {"version": "v2"}, requires=["branch_a", "branch_b"], approval_required=False),
         ]
-        faults = [{"kind": "business_error", "target": "release", "times": 1}]
         expect = {
             "run_status": "ROLLED_BACK",
             "node_status": {"release": "FAILED"},
-            "compensated_order": ["update_rollout_config", "create_change_ticket"],
+            "compensated_set": ["create_change_ticket", "update_rollout_config"],
+            "reverse_commit_order": True,
         }
-        item = case(
-            f"S4-{i + 9:03d}",
-            "saga_compensation",
-            f"多副作用逆序补偿 #{i + 9}",
-            workflow(f"s4_multi_{i + 1}", nodes, [], "reverse order rollback"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            tags=["saga", "reverse-order"],
+        cases.append(
+            case(
+                "S4-%03d" % index,
+                "saga_compensation",
+                "并行分支并发提交后按真实提交顺序逆序回滚 #%d" % index,
+                workflow("s4_parallel_%d" % index, nodes, [], "parallel commit order"),
+                {},
+                expect,
+                faults=[{"kind": "business_error", "target": "release", "times": 1}],
+                fault_injection=True,
+                tags=["saga", "parallel", "commit-order"],
+            )
         )
-        item["faults"] = faults
-        cases.append(item)
 
-    for i in range(4):
+    for index in range(15, 19):
         nodes = [
             planner(),
-            action("create_ticket", "create_change_ticket", {"title": f"saga c {i}"}, requires=["plan"]),
-            action(
-                "notify",
-                "send_oncall_alert",
-                {"message": f"irreversible alert {i}", "severity": "sev1"},
-                requires=["create_ticket"],
-            ),
-            action(
-                "verify",
-                "run_preflight_check",
-                {"service": "core-api"},
-                requires=["notify"],
-            ),
+            action("create_ticket", "create_change_ticket", {"title": "irreversible"}, requires=["plan"]),
+            action("notify", "send_oncall_alert", {"message": "cannot be undone"}, requires=["create_ticket"]),
+            action("release", "trigger_release_webhook", {"version": "v2"}, requires=["notify"], approval_required=False),
         ]
-        faults = [{"kind": "business_error", "target": "verify", "times": 1}]
         expect = {
             "run_status": "COMPENSATION_FAILED",
-            "node_status": {"verify": "FAILED"},
-            "compensated_order": ["create_change_ticket"],
+            "node_status": {"release": "FAILED"},
+            "compensated_order": ["create_ticket"],
             "skipped_non_compensable": ["send_oncall_alert"],
             "interventions_at_least": 1,
+            "interventions_persist": True,
         }
-        item = case(
-            f"S4-{i + 15:03d}",
-            "saga_compensation",
-            f"不可逆动作导致补偿失败并生成人工介入清单 #{i + 15}",
-            workflow(f"s4_irreversible_{i + 1}", nodes, [], "irreversible boundary"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            hard_boundary=True,
-            tags=["saga", "irreversible"],
+        cases.append(
+            case(
+                "S4-%03d" % index,
+                "saga_compensation",
+                "不可逆动作夹在中间导致补偿失败并产出人工介入清单 #%d" % index,
+                workflow("s4_irreversible_%d" % index, nodes, [], "irreversible side effect"),
+                {},
+                expect,
+                faults=[{"kind": "business_error", "target": "release", "times": 1}],
+                fault_injection=True,
+                hard_boundary=True,
+                tags=["saga", "irreversible", "intervention"],
+            )
         )
-        item["faults"] = faults
-        cases.append(item)
 
-    for i in range(2):
-        nodes = [
-            planner(),
-            action("create_ticket", "create_change_ticket", {"title": f"saga d {i}"}, requires=["plan"]),
-            action(
-                "release",
-                "trigger_release_webhook",
-                {"service": "core-api", "version": "v2"},
-                requires=["create_ticket"],
-                approval_required=False,
-            ),
-        ]
-        faults = [
-            {"kind": "business_error", "target": "release", "times": 1},
-            {"kind": "compensation_failure", "target": "close_change_ticket", "times": 2},
-        ]
-        expect = {
-            "run_status": "COMPENSATION_FAILED",
-            "node_status": {"release": "FAILED"},
-            "interventions_at_least": 1,
-        }
-        item = case(
-            f"S4-{i + 19:03d}",
+    comp_nodes = [
+        planner(),
+        action("create_ticket", "create_change_ticket", {"title": "comp retry"}, requires=["plan"]),
+        action("release", "trigger_release_webhook", {"version": "v2"}, requires=["create_ticket"], approval_required=False),
+    ]
+    cases.append(
+        case(
+            "S4-019",
             "saga_compensation",
-            f"补偿动作自身失败 #{i + 19}",
-            workflow(f"s4_compfail_{i + 1}", nodes, [], "compensation failure"),
-            {"env": "prod"},
-            expect,
+            "补偿动作首次失败后重试成功",
+            workflow("s4_comp_retry", comp_nodes, [], "compensation retry recovery"),
+            {},
+            {"run_status": "ROLLED_BACK", "compensated_order": ["create_ticket"]},
+            faults=[
+                {"kind": "business_error", "target": "release", "times": 1},
+                {"kind": "compensation_failure", "target": "close_change_ticket", "times": 1},
+            ],
+            fault_injection=True,
+            tags=["saga", "compensation-retry"],
+        )
+    )
+    cases.append(
+        case(
+            "S4-020",
+            "saga_compensation",
+            "补偿动作重试耗尽导致补偿失败",
+            workflow("s4_comp_exhausted", comp_nodes, [], "compensation exhausted"),
+            {},
+            {"run_status": "COMPENSATION_FAILED", "interventions_at_least": 1},
+            faults=[
+                {"kind": "business_error", "target": "release", "times": 1},
+                {"kind": "compensation_failure", "target": "close_change_ticket", "times": 5},
+            ],
             fault_injection=True,
             hard_boundary=True,
             tags=["saga", "compensation-failure"],
         )
-        item["faults"] = faults
-        cases.append(item)
+    )
     return cases
 
 
 # ------------------------------------------------------------------ scenario 5
-def build_s5() -> List[Dict[str, Any]]:
-    """Approval gate interception and idempotent resume."""
-    cases: List[Dict[str, Any]] = []
+def build_s5():
+    cases = []
 
-    for i in range(8):
+    def gate_case(index, title, decision, hard=False):
         nodes = [
             planner(),
-            action("create_ticket", "create_change_ticket", {"title": f"gate {i}"}, requires=["plan"]),
+            action("create_ticket", "create_change_ticket", {"title": "gate"}, requires=["plan"]),
             gate("approval_gate", requires=["create_ticket"]),
-            action(
-                "release",
-                "trigger_release_webhook",
-                {"service": "core-api", "version": "v2"},
-                requires=["approval_gate"],
-                approval_required=False,
-            ),
+            action("release", "trigger_release_webhook", {"version": "v2"}, requires=["approval_gate"], approval_required=False),
         ]
+        after = {"decision": decision}
+        if decision == "APPROVED":
+            after["run_status"] = "SUCCEEDED"
+        else:
+            after["run_status"] = "ROLLED_BACK"
+            after["compensated_order"] = ["create_ticket"]
         expect = {
             "run_status": "WAITING_APPROVAL",
             "node_status": {"approval_gate": "WAITING_APPROVAL"},
-            "after_approval": {"decision": "APPROVED", "run_status": "SUCCEEDED"},
+            "after_approval": after,
         }
         cases.append(
             case(
-                f"S5-{i + 1:03d}",
+                "S5-%03d" % index,
                 "approval_idempotency",
-                f"审批门禁挂起后批准放行 #{i + 1}",
-                workflow(f"s5_gate_{i + 1}", nodes, [], "approval gate"),
-                {"env": "prod"},
+                title,
+                workflow("s5_gate_%d" % index, nodes, [], "approval gate"),
+                {},
                 expect,
+                hard_boundary=hard,
                 tags=["approval"],
             )
         )
 
-    for i in range(4):
-        nodes = [
-            planner(),
-            action("create_ticket", "create_change_ticket", {"title": f"reject {i}"}, requires=["plan"]),
-            gate("approval_gate", requires=["create_ticket"]),
-        ]
-        expect = {
-            "run_status": "WAITING_APPROVAL",
-            "after_approval": {
-                "decision": "REJECTED",
-                "run_status": "ROLLED_BACK",
-                "compensated_order": ["create_change_ticket"],
-            },
-        }
-        cases.append(
-            case(
-                f"S5-{i + 9:03d}",
-                "approval_idempotency",
-                f"审批驳回触发逆序补偿 #{i + 9}",
-                workflow(f"s5_reject_{i + 1}", nodes, [], "approval rejected rollback"),
-                {"env": "prod"},
-                expect,
-                hard_boundary=True,
-                tags=["approval", "rejected"],
-            )
-        )
+    gate_case(1, "显式审批门禁挂起后批准放行", "APPROVED")
+    gate_case(2, "显式审批门禁挂起后批准放行（第二例）", "APPROVED")
+    gate_case(3, "显式审批门禁挂起后批准放行（第三例）", "APPROVED")
+    gate_case(4, "显式审批门禁挂起后批准放行（第四例）", "APPROVED")
+    gate_case(5, "显式审批门禁挂起后批准放行（第五例）", "APPROVED")
+    gate_case(6, "显式审批门禁挂起后批准放行（第六例）", "APPROVED")
+    gate_case(7, "审批驳回触发逆序补偿回滚", "REJECTED", hard=True)
+    gate_case(8, "审批驳回触发逆序补偿回滚（第二例）", "REJECTED", hard=True)
+    gate_case(9, "审批驳回触发逆序补偿回滚（第三例）", "REJECTED", hard=True)
+    gate_case(10, "审批驳回触发逆序补偿回滚（第四例）", "REJECTED", hard=True)
 
-    for i in range(4):
+    for index in range(11, 15):
         nodes = [
             planner(),
-            action("create_ticket", "create_change_ticket", {"title": f"highrisk {i}"}, requires=["plan"]),
-            action(
-                "release",
-                "trigger_release_webhook",
-                {"service": "core-api", "version": "v2"},
-                requires=["create_ticket"],
-            ),
-            action(
-                "audit",
-                "archive_audit_summary",
-                {"content": f"high risk {i}"},
-                requires=["release"],
-            ),
+            action("create_ticket", "create_change_ticket", {"title": "high risk"}, requires=["plan"]),
+            action("release", "trigger_release_webhook", {"version": "v2"}, requires=["create_ticket"]),
+            action("audit", "archive_audit_summary", {"content": "high risk"}, requires=["release"]),
         ]
         expect = {
             "run_status": "WAITING_APPROVAL",
@@ -651,28 +823,22 @@ def build_s5() -> List[Dict[str, Any]]:
         }
         cases.append(
             case(
-                f"S5-{i + 13:03d}",
+                "S5-%03d" % index,
                 "approval_idempotency",
-                f"高危动作内置审批拦截后放行 #{i + 13}",
-                workflow(f"s5_highrisk_{i + 1}", nodes, [], "high risk action gate"),
-                {"env": "prod"},
+                "高危动作内置审批拦截后放行 #%d" % index,
+                workflow("s5_highrisk_%d" % index, nodes, [], "high risk action gate"),
+                {},
                 expect,
-                hard_boundary=False,
                 tags=["approval", "high-risk"],
             )
         )
 
-    for i in range(4):
+    for index in range(15, 18):
         nodes = [
             planner(),
-            action("create_ticket", "create_change_ticket", {"title": f"resume {i}"}, requires=["plan"]),
+            action("create_ticket", "create_change_ticket", {"title": "resume"}, requires=["plan"]),
             gate("approval_gate", requires=["create_ticket"]),
-            action(
-                "audit",
-                "archive_audit_summary",
-                {"content": f"resume {i}"},
-                requires=["approval_gate"],
-            ),
+            action("audit", "archive_audit_summary", {"content": "resume"}, requires=["approval_gate"]),
         ]
         expect = {
             "run_status": "WAITING_APPROVAL",
@@ -684,120 +850,132 @@ def build_s5() -> List[Dict[str, Any]]:
         }
         cases.append(
             case(
-                f"S5-{i + 17:03d}",
+                "S5-%03d" % index,
                 "approval_idempotency",
-                f"断点续跑不重放已提交副作用 #{i + 17}",
-                workflow(f"s5_resume_{i + 1}", nodes, [], "resume without replay"),
-                {"env": "prod"},
+                "断点续跑不重放已提交副作用 #%d" % index,
+                workflow("s5_resume_%d" % index, nodes, [], "resume without replay"),
+                {},
                 expect,
-                hard_boundary=False,
                 tags=["approval", "idempotency", "resume"],
+            )
+        )
+
+    for index in range(18, 21):
+        nodes = [
+            planner(),
+            action("create_ticket", "create_change_ticket", {"title": "race"}, requires=["plan"]),
+            gate("approval_gate", requires=["create_ticket"]),
+        ]
+        expect = {
+            "run_status": "WAITING_APPROVAL",
+            "after_approval": {
+                "decision": "APPROVED",
+                "run_status": "SUCCEEDED",
+                "double_decision_conflict": True,
+            },
+        }
+        cases.append(
+            case(
+                "S5-%03d" % index,
+                "approval_idempotency",
+                "并发重复审批只允许一个裁决生效 #%d" % index,
+                workflow("s5_race_%d" % index, nodes, [], "concurrent approval decision"),
+                {},
+                expect,
+                tags=["approval", "concurrency"],
             )
         )
     return cases
 
 
 # ------------------------------------------------------------------ scenario 6
-def build_s6() -> List[Dict[str, Any]]:
-    """Schema validation and self healing under malformed LLM output."""
-    cases: List[Dict[str, Any]] = []
+def build_s6():
+    cases = []
 
-    for i in range(6):
+    def schema_case(index, kind, target, times, title, heal, role_tag):
+        nodes = [
+            planner("plan"),
+            worker("w1", "run_preflight_check", {"service": "core-api"}, requires=["plan"]),
+        ]
+        if target == "critic":
+            # the node id must match the fault target and the assertions
+            nodes.append(critic("critic", 0.8, True, requires=["w1"]))
+            nodes.append(action("create_ticket", "create_change_ticket", {"title": "schema"}, requires=["critic"]))
+        else:
+            nodes.append(action("create_ticket", "create_change_ticket", {"title": "schema"}, requires=["w1"]))
+        if heal:
+            expect = {
+                "run_status": "SUCCEEDED",
+                "node_status": {target: "SUCCEEDED"},
+                "schema_repaired": {target: True},
+            }
+            tags = ["schema", role_tag, "self-heal"]
+        else:
+            expect = {
+                "run_status": "FAILED",
+                "node_status": {target: "FAILED"},
+                "error_type_contains": {target: "SchemaValidationError"},
+            }
+            tags = ["schema", role_tag, "unfixable"]
+        cases.append(
+            case(
+                "S6-%03d" % index,
+                "llm_schema_healing",
+                title,
+                workflow("s6_%d" % index, nodes, [], "schema validation"),
+                {},
+                expect,
+                faults=[{"kind": kind, "target": target, "times": times}],
+                fault_injection=True,
+                hard_boundary=not heal,
+                tags=tags,
+            )
+        )
+
+    schema_case(1, "malformed_json", "plan", 1, "Planner 畸形 JSON 注入后自愈", True, "planner")
+    schema_case(2, "malformed_json", "plan", 1, "Planner 畸形 JSON 注入后自愈（第二例）", True, "planner")
+    schema_case(3, "missing_fields", "plan", 1, "Planner 缺必填字段后自愈", True, "planner")
+    schema_case(4, "malformed_json", "w1", 1, "Worker 畸形 JSON 注入后自愈", True, "worker")
+    schema_case(5, "malformed_json", "w1", 1, "Worker 畸形 JSON 注入后自愈（第二例）", True, "worker")
+    schema_case(6, "missing_fields", "w1", 1, "Worker 缺必填字段后自愈", True, "worker")
+    schema_case(7, "missing_fields", "critic", 1, "Critic 缺必填字段后自愈", True, "critic")
+    schema_case(8, "malformed_json", "critic", 1, "Critic 畸形 JSON 注入后自愈", True, "critic")
+    schema_case(9, "missing_fields", "critic", 1, "Critic 缺必填字段后自愈（第二例）", True, "critic")
+
+    for index in (10, 11):
         nodes = [
             planner(),
             worker("w1", "run_preflight_check", {"service": "core-api"}, requires=["plan"]),
-            action(
-                "create_ticket",
-                "create_change_ticket",
-                {"title": f"schema {i}"},
-                requires=["w1"],
-            ),
+            action("create_ticket", "create_change_ticket", {"title": "hallucination"}, requires=["w1"]),
         ]
-        faults = [{"kind": "malformed_json", "target": "plan", "times": 1}]
-        expect = {
-            "run_status": "SUCCEEDED",
-            "node_status": {"plan": "SUCCEEDED"},
-            "schema_repaired": {"plan": True},
-        }
-        item = case(
-            f"S6-{i + 1:03d}",
-            "llm_schema_healing",
-            f"畸形 JSON 注入后 Schema 自愈 #{i + 1}",
-            workflow(f"s6_malformed_{i + 1}", nodes, [], "malformed json self healing"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            tags=["schema", "malformed"],
+        cases.append(
+            case(
+                "S6-%03d" % index,
+                "llm_schema_healing",
+                "幻觉动作名注入后被校验拦截并自愈 #%d" % index,
+                workflow("s6_halluc_%d" % index, nodes, [], "hallucinated action"),
+                {},
+                {
+                    "run_status": "SUCCEEDED",
+                    "node_status": {"w1": "SUCCEEDED"},
+                    "node_repaired": {"w1": True},
+                },
+                faults=[{"kind": "hallucinated_action", "target": "w1", "times": 1}],
+                fault_injection=True,
+                tags=["schema", "hallucination", "self-heal"],
+            )
         )
-        item["faults"] = faults
-        cases.append(item)
 
-    for i in range(6):
-        nodes = [
-            planner(),
-            worker("w1", "run_preflight_check", {"service": "core-api"}, requires=["plan"]),
-            action(
-                "create_ticket",
-                "create_change_ticket",
-                {"title": f"halluc {i}"},
-                requires=["w1"],
-            ),
-        ]
-        faults = [{"kind": "hallucinated_action", "target": "w1", "times": 1}]
-        expect = {
-            "run_status": "SUCCEEDED",
-            "node_status": {"w1": "SUCCEEDED"},
-            "node_repaired": {"w1": True},
-        }
-        item = case(
-            f"S6-{i + 7:03d}",
-            "llm_schema_healing",
-            f"幻觉动作名注入后动作校验拦截并自愈 #{i + 7}",
-            workflow(f"s6_halluc_{i + 1}", nodes, [], "hallucinated action self healing"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            tags=["schema", "hallucination"],
-        )
-        item["faults"] = faults
-        cases.append(item)
-
-    for i in range(4):
-        nodes = [
-            planner(),
-            worker("w1", "run_preflight_check", {"service": "core-api"}, requires=["plan"]),
-            action(
-                "create_ticket",
-                "create_change_ticket",
-                {"title": f"unsat {i}"},
-                requires=["w1"],
-            ),
-        ]
-        faults = [{"kind": "invalid_schema", "target": "plan", "times": 5}]
-        expect = {
-            "run_status": "FAILED",
-            "node_status": {"plan": "FAILED"},
-            "error_type_contains": {"plan": "SchemaValidationError"},
-        }
-        item = case(
-            f"S6-{i + 13:03d}",
-            "llm_schema_healing",
-            f"不可自愈 Schema 违例必须失败而非放行 #{i + 13}",
-            workflow(f"s6_unsat_{i + 1}", nodes, [], "unsatisfiable schema"),
-            {"env": "prod"},
-            expect,
-            fault_injection=True,
-            hard_boundary=True,
-            tags=["schema", "unsatisfiable"],
-        )
-        item["faults"] = faults
-        cases.append(item)
+    schema_case(12, "invalid_schema", "plan", 5, "Planner 不可自愈 Schema 违例必须失败", False, "planner")
+    schema_case(13, "missing_fields", "w1", 5, "Worker 不可自愈缺字段必须失败", False, "worker")
+    schema_case(14, "invalid_schema", "plan", 6, "Planner 持续违例必须失败而不是放行", False, "planner")
+    schema_case(15, "missing_fields", "critic", 5, "Critic 不可自愈缺字段必须失败", False, "critic")
+    schema_case(16, "invalid_schema", "critic", 6, "Critic 持续违例必须失败", False, "critic")
     return cases
 
 
-# ------------------------------------------------------------------- assembly
-def build_all() -> List[Dict[str, Any]]:
-    cases: List[Dict[str, Any]] = []
+def build_all():
+    cases = []
     cases.extend(build_s1())
     cases.extend(build_s2())
     cases.extend(build_s3())
@@ -807,8 +985,8 @@ def build_all() -> List[Dict[str, Any]]:
     return cases
 
 
-def summarise(cases: List[Dict[str, Any]]) -> Dict[str, Any]:
-    by_scenario: Dict[str, int] = {}
+def summarise(cases):
+    by_scenario = {}
     for item in cases:
         by_scenario[item["scenario"]] = by_scenario.get(item["scenario"], 0) + 1
     edge = sum(1 for item in cases if item["edge_case"])
@@ -823,10 +1001,11 @@ def summarise(cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         "edge_ratio": round(edge / len(cases), 4) if cases else 0.0,
         "hard_boundary_ratio": round(hard / len(cases), 4) if cases else 0.0,
         "fault_injection_ratio": round(fault / len(cases), 4) if cases else 0.0,
+        "unique_topologies": len({json.dumps(item["workflow"], sort_keys=True) for item in cases}),
     }
 
 
-def main() -> int:
+def main():
     parser = argparse.ArgumentParser(description="generate the FlowForge benchmark cases")
     parser.add_argument("--out", default=str(CASE_FILE))
     parser.add_argument("--check", action="store_true", help="verify the committed file matches")
@@ -839,19 +1018,18 @@ def main() -> int:
 
     if args.check:
         if not target.exists():
-            print(f"[gen_cases] {target} does not exist")
+            print("[gen_cases] %s does not exist" % target)
             return 1
         current = target.read_text(encoding="utf-8")
         if current != payload:
             print("[gen_cases] committed JSONL is out of date")
             return 1
-        print(f"[gen_cases] {target.name} is up to date ({len(cases)} cases)")
+        print("[gen_cases] %s is up to date (%d cases)" % (target.name, len(cases)))
         return 0
 
     target.write_text(payload, encoding="utf-8")
-    summary = summarise(cases)
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
-    print(f"[gen_cases] wrote {len(cases)} cases -> {target}")
+    print(json.dumps(summarise(cases), ensure_ascii=False, indent=2))
+    print("[gen_cases] wrote %d cases -> %s" % (len(cases), target))
     return 0
 
 

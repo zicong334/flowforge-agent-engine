@@ -26,9 +26,16 @@ from actions.faults import FaultInjector
 from actions.registry import ActionRegistry
 from engine.dag import Dag, build_dag, validate_workflow
 from engine.dsl import Node, NodeType, Workflow, load_workflow
-from engine.errors import ActionNotFound, ApprovalRejected, SchemaValidationError
-from engine.expr import ExpressionError, evaluate_condition
-from engine.state import ApprovalStatus, NodeStatus, RunStatus
+from engine.errors import (
+    ActionNotFound,
+    ActionTimeoutError,
+    ApprovalNotFoundError,
+    ApprovalRejected,
+    InvalidRunStateError,
+    SchemaValidationError,
+)
+from engine.expr import ExpressionError, evaluate_condition, is_else_condition
+from engine.state import TERMINAL_RUN_STATUSES, ApprovalStatus, NodeStatus, RunStatus
 from engine.store import Store, utcnow
 from guards.approval import ApprovalManager
 from guards.idempotency import IdempotencyGuard
@@ -39,6 +46,8 @@ from llm.mock import DeterministicMockProvider
 from llm.schemas import WorkerActionSpec
 
 _TEMPLATE_RE = re.compile(r"^\s*\{\{\s*([^}]+?)\s*\}\}\s*$")
+# a template embedded in a larger string, e.g. "change for {{ w1.params.service }}"
+_INLINE_TEMPLATE_RE = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
 
 
 @dataclass
@@ -115,6 +124,15 @@ class WorkflowRunner:
         self.idempotency = IdempotencyGuard(store, wait_timeout=idempotency_wait)
         self.saga = SagaManager(store, registry)
         self.approvals = ApprovalManager(store)
+        self._run_locks: Dict[str, asyncio.Lock] = {}
+
+    def _run_lock(self, run_id: str) -> asyncio.Lock:
+        """One mutex per run so two resumes can never drive the same run."""
+        lock = self._run_locks.get(run_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._run_locks[run_id] = lock
+        return lock
 
     # ------------------------------------------------------------------ public
     async def start(
@@ -143,9 +161,18 @@ class WorkflowRunner:
         return await self._drive(run_id, workflow, dag, context, injector)
 
     async def resume(self, run_id: str) -> RunResult:
+        async with self._run_lock(run_id):
+            return await self._resume_locked(run_id)
+
+    async def _resume_locked(self, run_id: str) -> RunResult:
         row = self.store.get_run(run_id)
         if row is None:
             raise KeyError(f"unknown run {run_id}")
+        current = RunStatus(row["status"])
+        if current in TERMINAL_RUN_STATUSES:
+            raise InvalidRunStateError(
+                f"run {run_id} is already {current.value}; a terminal run cannot be resumed"
+            )
         workflow = load_workflow(json.loads(row["workflow_json"]))
         dag = validate_workflow(workflow, self.registry)
         context = json.loads(row.get("context_json") or "{}")
@@ -166,18 +193,29 @@ class WorkflowRunner:
         actor: str = "operator",
         comment: str = "",
     ) -> RunResult:
-        record = self.approvals.decide(approval_id, decision, actor=actor, comment=comment)
-        row = self.store.get_run(run_id)
-        context = json.loads((row or {}).get("context_json") or "{}")
-        context.setdefault("timeline", [])
-        self._timeline(
-            context,
-            f"approval.{record.status.lower()}",
-            record.node_id,
-            f"{record.status} by {actor}: {comment or '-'}",
-        )
-        self.store.update_run(run_id, context_json=json.dumps(context, ensure_ascii=False, default=str))
-        return await self.resume(run_id)
+        record = self.approvals.get(approval_id)
+        if record is None:
+            raise ApprovalNotFoundError(f"unknown approval {approval_id}")
+        if record.run_id != run_id:
+            # an approval may never be used to drive a different run
+            raise ApprovalNotFoundError(
+                f"approval {approval_id} belongs to run {record.run_id}, not to {run_id}"
+            )
+        async with self._run_lock(run_id):
+            record = self.approvals.decide(approval_id, decision, actor=actor, comment=comment)
+            row = self.store.get_run(run_id)
+            context = json.loads((row or {}).get("context_json") or "{}")
+            context.setdefault("timeline", [])
+            self._timeline(
+                context,
+                f"approval.{record.status.lower()}",
+                record.node_id,
+                f"{record.status} by {actor}: {comment or '-'}",
+            )
+            self.store.update_run(
+                run_id, context_json=json.dumps(context, ensure_ascii=False, default=str)
+            )
+            return await self._resume_locked(run_id)
 
     def result(self, run_id: str) -> RunResult:
         return self._collect_result(run_id)
@@ -244,10 +282,10 @@ class WorkflowRunner:
                 if not all(status == NodeStatus.SUCCEEDED.value for status in dep_status.values()):
                     continue
                 node = dag.nodes[node_id]
-                if not self._route_enabled(dag, node_id, context):
+                if not self._route_enabled(dag, node_id, context, workflow):
                     skipped.append((node_id, "conditional route not taken"))
                     continue
-                if node.when and not self._evaluate(node.when, context):
+                if node.when and not self._evaluate(node.when, context, workflow):
                     skipped.append((node_id, "node condition evaluated to false"))
                     continue
                 ready.append(node_id)
@@ -291,12 +329,13 @@ class WorkflowRunner:
                 break
 
         interventions: List[Dict[str, Any]] = []
-        if paused:
+        if failure is not None:
+            # a failure in the wave always wins over a sibling waiting for approval
+            status, error, interventions = await self._abort(run_id, context, failure)
+        elif paused:
             status = RunStatus.WAITING_APPROVAL
             error = None
             self._timeline(context, "run.waiting_approval", None, "run suspended on a human approval gate")
-        elif failure is not None:
-            status, error, interventions = await self._abort(run_id, context, failure)
         else:
             status = RunStatus.SUCCEEDED
             error = None
@@ -321,7 +360,11 @@ class WorkflowRunner:
     ) -> Tuple[RunStatus, str, List[Dict[str, Any]]]:
         """Mark the remaining nodes skipped and compensate the committed effects."""
         for row in self.store.get_nodes(run_id):
-            if row.get("status") in (NodeStatus.PENDING.value, NodeStatus.RUNNING.value):
+            if row.get("status") in (
+                NodeStatus.PENDING.value,
+                NodeStatus.RUNNING.value,
+                NodeStatus.WAITING_APPROVAL.value,
+            ):
                 self.store.upsert_node(
                     run_id,
                     row["node_id"],
@@ -330,10 +373,20 @@ class WorkflowRunner:
                     error="run aborted",
                     finished_at=utcnow(),
                 )
+        cancelled = self.store.cancel_pending_approvals(run_id, reason="run aborted")
+        if cancelled:
+            self._timeline(
+                context,
+                "approval.cancelled",
+                None,
+                f"{cancelled} pending approval(s) cancelled because the run was aborted",
+            )
         self._timeline(context, "run.aborting", failure.node_id, f"aborting run: {failure.error}")
         outcome = await self.saga.compensate(
             run_id, injector=context.get("__injector__"), context=context
         )
+        # persist the manual intervention list so it survives the run
+        context["interventions"] = outcome.interventions
         if not outcome.succeeded:
             status = RunStatus.COMPENSATION_FAILED
             reason = (
@@ -410,13 +463,15 @@ class WorkflowRunner:
         breakers: Dict[str, CircuitBreaker],
     ) -> NodeOutcome:
         started = time.perf_counter()
+        previous = self.store.get_node(run_id, node.id)
+        attempt = (int(previous.get("attempt") or 0) + 1) if previous else 1
         self.store.upsert_node(
             run_id,
             node.id,
             node.type.value,
             status=NodeStatus.RUNNING,
             started_at=utcnow(),
-            attempt=1,
+            attempt=attempt,
         )
         self._timeline(context, "node.started", node.id, f"{node.type.value} started")
         output: Optional[Dict[str, Any]] = None
@@ -558,7 +613,7 @@ class WorkflowRunner:
             "injector": context.get("__injector__"),
             "target_action": target,
             "allowed_actions": allowed,
-            "params": self._resolve_params(node, context),
+            "params": self._resolve_params(node, context, workflow),
             "preconditions": _cfg(node, "preconditions", []) or [],
         }
         result = await self.provider.complete(
@@ -622,6 +677,26 @@ class WorkflowRunner:
             "latency_ms": round(result.latency_ms, 2),
         }
 
+    @staticmethod
+    def _approval_required(node: Node, spec: Any) -> bool:
+        """One single rule for "does this action need a human decision".
+
+        `node.config.approval_required` and `node.config.high_risk` are two
+        spellings of the same switch, so they must never disagree silently:
+        the explicit `approval_required` wins, then an explicit `high_risk`,
+        and only when the node says nothing does the registry declaration
+        (`spec.high_risk`) decide.
+        """
+        # `model_fields_set` only contains the keys the author actually wrote,
+        # so a declared default (`high_risk: bool = False`) is not mistaken for
+        # an explicit decision.
+        explicit = set(getattr(node.config, "model_fields_set", ()) or ())
+        if "approval_required" in explicit:
+            return bool(_cfg(node, "approval_required", False))
+        if "high_risk" in explicit:
+            return bool(_cfg(node, "high_risk", False))
+        return bool(spec.high_risk)
+
     # -------------------------------------------------------------- action node
     async def _run_action(
         self,
@@ -638,12 +713,11 @@ class WorkflowRunner:
             raise ActionNotFound(
                 f"action {action_name!r} is a compensation-only action and cannot be invoked directly"
             )
-        params = self._resolve_params(node, context)
+        params = self._resolve_params(node, context, workflow)
         key = IdempotencyGuard.build_key(run_id, node.id, action_name, params)
 
         approval = self.approvals.latest_for_node(run_id, node.id)
-        policy_override = _cfg(node, "approval_required", None)
-        approval_required = spec.high_risk if policy_override is None else bool(policy_override)
+        approval_required = self._approval_required(node, spec)
         if approval_required:
             if approval is None or approval.status == ApprovalStatus.PENDING.value:
                 if approval is None:
@@ -661,11 +735,21 @@ class WorkflowRunner:
                 )
 
         breaker = breakers.setdefault(action_name, CircuitBreaker(self.breaker_config))
+        retry_counter = {"count": 0}
+        node_max_attempts = _cfg(node, "max_attempts", None)
+        node_timeout_s = _cfg(node, "timeout_s", None)
+        max_attempts = (
+            max(1, int(node_max_attempts)) if node_max_attempts is not None else spec.max_attempts
+        )
+        timeout_s = (
+            float(node_timeout_s) if node_timeout_s is not None else float(spec.timeout_s)
+        )
         policy = RetryPolicy(
-            max_attempts=spec.max_attempts,
+            max_attempts=max_attempts,
             base_delay=self.retry_policy.base_delay,
             multiplier=self.retry_policy.multiplier,
             max_delay=self.retry_policy.max_delay,
+            jitter=self.retry_policy.jitter,
         )
 
         async def _invoke() -> Dict[str, Any]:
@@ -679,9 +763,19 @@ class WorkflowRunner:
                     attempt=attempt_no,
                     idempotency_key=key,
                 )
+                if timeout_s > 0:
+                    try:
+                        return await asyncio.wait_for(spec.handler(ctx), timeout=timeout_s)
+                    except asyncio.TimeoutError as exc:
+                        # a hung action is a transient failure, so it stays retryable
+                        raise ActionTimeoutError(
+                            f"action {action_name} timed out after {timeout_s}s",
+                            action=action_name,
+                        ) from exc
                 return await spec.handler(ctx)
 
             async def on_retry(attempt_no: int, exc: BaseException, delay: float) -> None:
+                retry_counter["count"] += 1
                 self.store.update_run(run_id, status=RunStatus.RETRYING)
                 self._timeline(
                     context,
@@ -717,6 +811,10 @@ class WorkflowRunner:
             compensator=spec.compensator,
             compensable=spec.compensable,
             on_commit=on_commit,
+        )
+        # the ledger keeps the real attempt count (claims + in-call retries)
+        self.store.set_action_attempts(
+            outcome.ledger_id, outcome.attempts + retry_counter["count"]
         )
         if outcome.deduplicated:
             self._timeline(
@@ -822,26 +920,62 @@ class WorkflowRunner:
             ctx["vars"] = workflow.variables
         return ctx
 
-    def _evaluate(self, expression: str, context: Dict[str, Any]) -> bool:
+    def _evaluate(
+        self,
+        expression: str,
+        context: Dict[str, Any],
+        workflow: Optional[Workflow] = None,
+    ) -> bool:
         try:
-            return evaluate_condition(expression, self._eval_context(context))
+            return evaluate_condition(expression, self._eval_context(context, workflow))
         except ExpressionError:
             return False
 
-    def _route_enabled(self, dag: Dag, node_id: str, context: Dict[str, Any]) -> bool:
+    def _route_enabled(
+        self,
+        dag: Dag,
+        node_id: str,
+        context: Dict[str, Any],
+        workflow: Optional[Workflow] = None,
+    ) -> bool:
         incoming = dag.incoming.get(node_id, [])
         if not incoming:
             return True
         for edge in incoming:
             if not edge.when:
                 return True
-            if self._evaluate(edge.when, context):
+            if is_else_condition(edge.when):
+                # a default fallback branch only runs when no sibling branch matched
+                if self._source_branch_taken(dag, edge.from_, context, workflow):
+                    continue
+                return True
+            if self._evaluate(edge.when, context, workflow):
                 return True
         return False
 
-    def _resolve_params(self, node: Node, context: Dict[str, Any]) -> Dict[str, Any]:
+    def _source_branch_taken(
+        self,
+        dag: Dag,
+        source: str,
+        context: Dict[str, Any],
+        workflow: Optional[Workflow] = None,
+    ) -> bool:
+        """True when a conditional branch of `source` already matched."""
+        for edge in dag.outgoing.get(source, []):
+            if not edge.when or is_else_condition(edge.when):
+                continue
+            if self._evaluate(edge.when, context, workflow):
+                return True
+        return False
+
+    def _resolve_params(
+        self,
+        node: Node,
+        context: Dict[str, Any],
+        workflow: Optional[Workflow] = None,
+    ) -> Dict[str, Any]:
         raw = dict(node.config.params or {})
-        eval_ctx = self._eval_context(context)
+        eval_ctx = self._eval_context(context, workflow)
         resolved: Dict[str, Any] = {}
         for key, value in raw.items():
             resolved[key] = self._resolve_value(value, eval_ctx)
@@ -851,7 +985,16 @@ class WorkflowRunner:
         if isinstance(value, str):
             match = _TEMPLATE_RE.match(value)
             if match:
+                # the whole string is one template: keep the resolved type
                 return self._lookup(eval_ctx, match.group(1))
+            if "{{" in value:
+                # a template inside a larger string: interpolate as text. An
+                # unresolved path renders as an empty string instead of the
+                # literal "None".
+                return _INLINE_TEMPLATE_RE.sub(
+                    lambda item: str(self._lookup(eval_ctx, item.group(1)) or ""),
+                    value,
+                )
             return value
         if isinstance(value, dict):
             return {key: self._resolve_value(item, eval_ctx) for key, item in value.items()}
@@ -941,6 +1084,7 @@ class WorkflowRunner:
         ]
         approvals = [item.to_dict() for item in self.approvals.list(run_id)]
         status = RunStatus(row.get("status", RunStatus.PENDING.value))
+        interventions = context.get("interventions") or self._rebuild_interventions(run_id)
         return RunResult(
             run_id=run_id,
             workflow_id=row.get("workflow_id", ""),
@@ -950,6 +1094,24 @@ class WorkflowRunner:
             compensations=compensations,
             actions=actions,
             approvals=approvals,
+            interventions=interventions,
             error=row.get("error"),
             context=context,
         )
+
+    def _rebuild_interventions(self, run_id: str) -> List[Dict[str, Any]]:
+        """Rebuild the manual intervention list from the compensation log."""
+        rebuilt: List[Dict[str, Any]] = []
+        for item in self.store.list_compensations(run_id):
+            if item.get("status") in ("FAILED", "SKIPPED_NON_COMPENSABLE"):
+                rebuilt.append(
+                    {
+                        "action": item.get("action_name"),
+                        "compensator": item.get("compensator"),
+                        "node_id": item.get("node_id"),
+                        "reason": item.get("error")
+                        or "irreversible side effect - manual intervention required",
+                        "comp_id": item.get("comp_id"),
+                    }
+                )
+        return rebuilt

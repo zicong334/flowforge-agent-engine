@@ -1,58 +1,377 @@
 {
   "provider": "openai-compatible",
-  "total": 6,
-  "passed": 6,
-  "failed": 0,
-  "end_to_end_pass_rate": 1.0,
-  "system_success_rate": 1.0,
-  "routing_accuracy": 0.0,
-  "routing_cases": 0,
+  "total": 30,
+  "passed": 18,
+  "failed": 12,
+  "end_to_end_pass_rate": 0.6,
+  "system_success_rate": 0.7,
+  "routing_accuracy": 0.5,
+  "routing_cases": 6,
   "retry_recovery_rate": 1.0,
-  "retry_cases": 6,
-  "retry_exhaustion_detection_rate": 0.0,
-  "retry_exhaustion_cases": 0,
-  "rollback_success_rate": 0.0,
-  "rollback_cases": 0,
-  "compensation_failure_accuracy": 0.0,
-  "compensation_failure_cases": 0,
-  "approval_interception_rate": 0.0,
-  "approval_cases": 0,
-  "idempotency_dedupe_rate": 0.0,
-  "idempotency_cases": 0,
+  "retry_cases": 2,
+  "retry_exhaustion_detection_rate": 1.0,
+  "retry_exhaustion_cases": 2,
+  "rollback_success_rate": 1.0,
+  "rollback_cases": 7,
+  "compensation_failure_accuracy": 1.0,
+  "compensation_failure_cases": 1,
+  "approval_interception_rate": 1.0,
+  "approval_cases": 5,
+  "idempotency_dedupe_rate": 1.0,
+  "idempotency_cases": 2,
+  "schema_self_heal_rate": 0.0,
+  "schema_self_heal_cases": 3,
+  "hallucination_repair_rate": 0.0,
+  "hallucination_repair_cases": 1,
+  "non_retryable_fast_fail_rate": 1.0,
+  "non_retryable_fast_fail_cases": 6,
+  "total_tokens": 24218,
   "node_duration_ms": {
-    "p50": 178.968,
-    "p95": 2306.041,
-    "mean": 763.097,
-    "samples": 24
+    "p50": 3.787,
+    "p95": 2870.214,
+    "mean": 871.925,
+    "samples": 125
   },
   "case_duration_ms": {
-    "p50": 3601.475,
-    "p95": 3918.017
+    "p50": 3036.253,
+    "p95": 6167.873
   },
   "case_taxonomy": {
-    "total": 6,
-    "edge_case": 6,
-    "hard_boundary": 0,
-    "fault_injection": 6,
-    "hard_boundary_ratio": 0.0,
-    "fault_injection_ratio": 1.0,
-    "edge_case_ratio": 1.0,
+    "total": 30,
+    "edge_case": 16,
+    "hard_boundary": 6,
+    "fault_injection": 15,
+    "hard_boundary_ratio": 0.2,
+    "fault_injection_ratio": 0.5,
+    "edge_case_ratio": 0.5333,
     "hard_boundary_band": [
       0.2,
       0.25
     ]
   },
   "scenario_stats": {
-    "transient_fault": {
-      "total": 6,
-      "passed": 6,
-      "succeeded": 6,
+    "approval_idempotency": {
+      "total": 5,
+      "passed": 5,
+      "succeeded": 4,
       "pass_rate": 1.0,
-      "p95_ms": 3918.017
+      "p95_ms": 3618.798
+    },
+    "conditional_routing": {
+      "total": 5,
+      "passed": 3,
+      "succeeded": 5,
+      "pass_rate": 0.6,
+      "p95_ms": 4833.249
+    },
+    "dag_parallel_critic": {
+      "total": 5,
+      "passed": 0,
+      "succeeded": 5,
+      "pass_rate": 0.0,
+      "p95_ms": 6167.873
+    },
+    "llm_schema_healing": {
+      "total": 5,
+      "passed": 0,
+      "succeeded": 5,
+      "pass_rate": 0.0,
+      "p95_ms": 6793.308
+    },
+    "saga_compensation": {
+      "total": 5,
+      "passed": 5,
+      "succeeded": 0,
+      "pass_rate": 1.0,
+      "p95_ms": 2973.573
+    },
+    "transient_fault": {
+      "total": 5,
+      "passed": 5,
+      "succeeded": 2,
+      "pass_rate": 1.0,
+      "p95_ms": 2994.281
     }
   },
-  "failures": [],
+  "failures": [
+    {
+      "case_id": "S2-001",
+      "scenario": "conditional_routing",
+      "title": "阈值路由 score>=0.8 命中",
+      "hard_boundary": false,
+      "fault_injection": false,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node branch_a expected SUCCEEDED, got SKIPPED",
+        "node branch_b expected SKIPPED, got SUCCEEDED",
+        "branch branch_a was not executed (got SKIPPED)"
+      ],
+      "root_cause": "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
+    },
+    {
+      "case_id": "S2-017",
+      "scenario": "conditional_routing",
+      "title": "三分支 + else 兜底 score=0.92",
+      "hard_boundary": false,
+      "fault_injection": false,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node branch_high expected SUCCEEDED, got SKIPPED",
+        "node branch_low expected SKIPPED, got SUCCEEDED",
+        "branch branch_high was not executed (got SKIPPED)"
+      ],
+      "root_cause": "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
+    },
+    {
+      "case_id": "S1-001",
+      "scenario": "dag_parallel_critic",
+      "title": "扇出 2 路 + Worker 输出绑定到下游动作 #1",
+      "hard_boundary": false,
+      "fault_injection": false,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node create_ticket action result['title'] expected 'change for core-db', got 'change for '",
+        "node rollout action result['service'] expected 'core-db', got 'core-api'"
+      ],
+      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
+    },
+    {
+      "case_id": "S1-006",
+      "scenario": "dag_parallel_critic",
+      "title": "扇出 3 路 + 跨 worker 取参 #6",
+      "hard_boundary": false,
+      "fault_injection": false,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node create_ticket action result['title'] expected 'fan3 for core-api', got 'fan3 for '"
+      ],
+      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
+    },
+    {
+      "case_id": "S1-011",
+      "scenario": "dag_parallel_critic",
+      "title": "两阶段扇出扇入 #11",
+      "hard_boundary": false,
+      "fault_injection": false,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node create_ticket action result['title'] expected 'two stage edge-gw', got 'two stage '",
+        "node rollout action result['service'] expected 'core-db', got 'core-api'"
+      ],
+      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
+    },
+    {
+      "case_id": "S1-016",
+      "scenario": "dag_parallel_critic",
+      "title": "扇出 4 路 + Critic 门控 #16",
+      "hard_boundary": false,
+      "fault_injection": false,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node hold expected SKIPPED, got SUCCEEDED",
+        "node release expected SUCCEEDED, got SKIPPED",
+        "branch release was not executed (got SKIPPED)"
+      ],
+      "root_cause": "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
+    },
+    {
+      "case_id": "S1-021",
+      "scenario": "dag_parallel_critic",
+      "title": "深链逐跳消费上游 Worker 输出 #21",
+      "hard_boundary": false,
+      "fault_injection": false,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node create_ticket action result['title'] expected 'deep core-db', got 'deep '",
+        "node rollout action result['service'] expected 'core-db', got 'core-api'"
+      ],
+      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
+    },
+    {
+      "case_id": "S6-001",
+      "scenario": "llm_schema_healing",
+      "title": "Planner 畸形 JSON 注入后自愈",
+      "hard_boundary": false,
+      "fault_injection": true,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node plan schema repaired expected True"
+      ],
+      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障；条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
+    },
+    {
+      "case_id": "S6-004",
+      "scenario": "llm_schema_healing",
+      "title": "Worker 畸形 JSON 注入后自愈",
+      "hard_boundary": false,
+      "fault_injection": true,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node w1 schema repaired expected True"
+      ],
+      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障；条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
+    },
+    {
+      "case_id": "S6-007",
+      "scenario": "llm_schema_healing",
+      "title": "Critic 缺必填字段后自愈",
+      "hard_boundary": false,
+      "fault_injection": true,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node critic schema repaired expected True"
+      ],
+      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障；条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
+    },
+    {
+      "case_id": "S6-010",
+      "scenario": "llm_schema_healing",
+      "title": "幻觉动作名注入后被校验拦截并自愈 #10",
+      "hard_boundary": false,
+      "fault_injection": true,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node w1 action repaired expected True"
+      ],
+      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障；条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，与离线确定性断言不一致"
+    },
+    {
+      "case_id": "S6-013",
+      "scenario": "llm_schema_healing",
+      "title": "Worker 不可自愈缺字段必须失败",
+      "hard_boundary": true,
+      "fault_injection": true,
+      "status": "SUCCEEDED",
+      "failures": [
+        "run_status expected FAILED, got SUCCEEDED",
+        "node w1 expected FAILED, got SUCCEEDED",
+        "node w1 error type expected SchemaValidationError, got ''"
+      ],
+      "root_cause": "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 mock provider 生效，真实模型不会复现该故障"
+    }
+  ],
   "boundary_cases": [
+    {
+      "case_id": "S5-009",
+      "scenario": "approval_idempotency",
+      "kind": "hard boundary",
+      "expected_run_status": "WAITING_APPROVAL",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "WAITING_APPROVAL",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-001",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": false,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-004",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": false,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-007",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": false,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-010",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": false,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-013",
+      "scenario": "llm_schema_healing",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": false,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-001",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-005",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-009",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 3,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-013",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-017",
+      "scenario": "saga_compensation",
+      "kind": "hard boundary",
+      "expected_run_status": "COMPENSATION_FAILED",
+      "actual_run_status": "COMPENSATION_FAILED",
+      "phase1_status": "COMPENSATION_FAILED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 1
+    },
     {
       "case_id": "S3-001",
       "scenario": "transient_fault",
@@ -61,40 +380,7 @@
       "actual_run_status": "SUCCEEDED",
       "phase1_status": "SUCCEEDED",
       "expectation_met": true,
-      "compensations": 2,
-      "interventions": 0
-    },
-    {
-      "case_id": "S3-002",
-      "scenario": "transient_fault",
-      "kind": "fault injection",
-      "expected_run_status": "SUCCEEDED",
-      "actual_run_status": "SUCCEEDED",
-      "phase1_status": "SUCCEEDED",
-      "expectation_met": true,
-      "compensations": 2,
-      "interventions": 0
-    },
-    {
-      "case_id": "S3-003",
-      "scenario": "transient_fault",
-      "kind": "fault injection",
-      "expected_run_status": "SUCCEEDED",
-      "actual_run_status": "SUCCEEDED",
-      "phase1_status": "SUCCEEDED",
-      "expectation_met": true,
-      "compensations": 2,
-      "interventions": 0
-    },
-    {
-      "case_id": "S3-004",
-      "scenario": "transient_fault",
-      "kind": "fault injection",
-      "expected_run_status": "SUCCEEDED",
-      "actual_run_status": "SUCCEEDED",
-      "phase1_status": "SUCCEEDED",
-      "expectation_met": true,
-      "compensations": 2,
+      "compensations": 3,
       "interventions": 0
     },
     {
@@ -105,23 +391,46 @@
       "actual_run_status": "SUCCEEDED",
       "phase1_status": "SUCCEEDED",
       "expectation_met": true,
+      "compensations": 3,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-009",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
       "compensations": 2,
       "interventions": 0
     },
     {
-      "case_id": "S3-006",
+      "case_id": "S3-013",
       "scenario": "transient_fault",
-      "kind": "fault injection",
-      "expected_run_status": "SUCCEEDED",
-      "actual_run_status": "SUCCEEDED",
-      "phase1_status": "SUCCEEDED",
+      "kind": "hard boundary",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-017",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
       "expectation_met": true,
       "compensations": 2,
       "interventions": 0
     }
   ],
-  "generated_at": "2026-12-08T03:04:46",
-  "mode": "real-llm-smoke",
-  "wall_clock_s": 18.65,
-  "case_file": ".\\data\\eval\\workflow_cases.jsonl"
+  "generated_at": "2026-12-08T15:45:48",
+  "mode": "real-llm-stratified",
+  "wall_clock_s": 103.802,
+  "case_file": ".\\data\\eval\\workflow_cases.jsonl",
+  "sampling": "跨 6 个场景分层确定性抽样，每场景 5 条，共 30 条"
 }

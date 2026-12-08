@@ -41,6 +41,26 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _failure_report(
+    proc: subprocess.CompletedProcess,
+    stdout_chars: int = 4000,
+    stderr_chars: int = 2000,
+) -> str:
+    """Readable failure text for a subprocess.
+
+    Joining a *string* with a newline separator would explode it into one
+    character per line, which is what the previous version did.
+    """
+    parts: List[str] = []
+    if proc.stdout:
+        parts.append("--- stdout ---")
+        parts.append(proc.stdout[-stdout_chars:])
+    if proc.stderr:
+        parts.append("--- stderr ---")
+        parts.append(proc.stderr[-stderr_chars:])
+    return "\n".join(parts)
+
+
 def _run(cmd: List[str], env: Optional[Dict[str, str]] = None, timeout: int = 900) -> subprocess.CompletedProcess:
     merged = dict(os.environ)
     merged["PYTHONPATH"] = str(ROOT) + os.pathsep + merged.get("PYTHONPATH", "")
@@ -85,8 +105,22 @@ def gate_schema() -> Dict[str, Any]:
             raise AssertionError(f"expected WAL mode, got {journal}")
         if busy <= 0:
             raise AssertionError("busy_timeout must be configured")
-        indexes = engine.store.list_actions  # smoke access
-        del indexes
+        # the idempotency guarantee is a UNIQUE index, not just a column
+        unique_key_indexes: List[str] = []
+        with engine.store.session() as conn:
+            for index in conn.execute("PRAGMA index_list('action_ledger')").fetchall():
+                if int(index[2]) != 1:
+                    continue
+                quoted = chr(34) + str(index[1]).replace(chr(34), chr(34) * 2) + chr(34)
+                columns = [
+                    row[2] for row in conn.execute(f"PRAGMA index_info({quoted})").fetchall()
+                ]
+                if columns == ["idempotency_key"]:
+                    unique_key_indexes.append(str(index[1]))
+        if not unique_key_indexes:
+            raise AssertionError(
+                "action_ledger has no UNIQUE index on idempotency_key"
+            )
         engine.store.close()
         engine.service.close()
     return {
@@ -94,6 +128,7 @@ def gate_schema() -> Dict[str, Any]:
         "journal_mode": journal,
         "busy_timeout_ms": busy,
         "required_tables_present": True,
+        "idempotency_unique_indexes": unique_key_indexes,
     }
 
 
@@ -102,9 +137,7 @@ def gate_pytest() -> Dict[str, Any]:
     proc = _run([sys.executable, "-m", "pytest", "tests", "-q"])
     tail = (proc.stdout or "").strip().splitlines()[-12:]
     if proc.returncode != 0:
-        raise AssertionError(
-            "pytest failed:\n" + "\n".join((proc.stdout or "")[-4000:] + (proc.stderr or "")[-2000:])
-        )
+        raise AssertionError("pytest failed:\n" + _failure_report(proc))
     return {
         "command": f"{sys.executable} -m pytest tests -q",
         "returncode": proc.returncode,
@@ -116,9 +149,7 @@ def gate_benchmark() -> Dict[str, Any]:
     """The evaluation suite must produce a report and a summary."""
     proc = _run([sys.executable, "-m", "eval.run_benchmark"])
     if proc.returncode != 0:
-        raise AssertionError(
-            "benchmark failed:\n" + "\n".join((proc.stdout or "")[-4000:] + (proc.stderr or "")[-2000:])
-        )
+        raise AssertionError("benchmark failed:\n" + _failure_report(proc))
     if not BENCHMARK_REPORT.exists() or not BENCHMARK_SUMMARY.exists():
         raise AssertionError("the benchmark did not write its report")
     summary = json.loads(BENCHMARK_SUMMARY.read_text(encoding="utf-8"))
@@ -306,7 +337,76 @@ def gate_api_e2e() -> Dict[str, Any]:
             if faulted["status"] != "ROLLED_BACK":
                 raise AssertionError(f"expected ROLLED_BACK, got {faulted['status']}")
 
-            # --- 5) the benchmark summary must be reachable
+            # --- 5) an irreversible side effect must end in COMPENSATION_FAILED and
+            #         its manual intervention list must survive a fresh GET
+            irreversible = call(
+                "POST",
+                "/api/runs",
+                json={
+                    "workflow": {
+                        "id": "acceptance_irreversible",
+                        "nodes": [
+                            {
+                                "id": "plan",
+                                "type": "planner_agent",
+                                "requires": [],
+                                "config": {
+                                    "plan_steps": [
+                                        {
+                                            "id": "s1",
+                                            "description": "预检",
+                                            "target_action": "run_preflight_check",
+                                        }
+                                    ]
+                                },
+                            },
+                            {
+                                "id": "create_ticket",
+                                "type": "action_node",
+                                "requires": ["plan"],
+                                "config": {
+                                    "action": "create_change_ticket",
+                                    "params": {"title": "acceptance"},
+                                },
+                            },
+                            {
+                                "id": "notify",
+                                "type": "action_node",
+                                "requires": ["create_ticket"],
+                                "config": {
+                                    "action": "send_oncall_alert",
+                                    "params": {"message": "cannot be undone"},
+                                },
+                            },
+                            {
+                                "id": "release",
+                                "type": "action_node",
+                                "requires": ["notify"],
+                                "config": {
+                                    "action": "trigger_release_webhook",
+                                    "approval_required": False,
+                                    "params": {"version": "v2"},
+                                },
+                            },
+                        ],
+                        "edges": [],
+                    },
+                    "faults": [{"kind": "business_error", "target": "release", "times": 1}],
+                },
+            ).json()["run"]
+            if irreversible["status"] != "COMPENSATION_FAILED":
+                raise AssertionError(
+                    f"expected COMPENSATION_FAILED, got {irreversible['status']}"
+                )
+            refetched = call("GET", f"/api/runs/{irreversible['run_id']}").json()
+            interventions = refetched.get("interventions") or []
+            if not interventions:
+                raise AssertionError(
+                    "GET /api/runs/{run_id} did not return the persisted manual "
+                    "intervention list"
+                )
+
+            # --- 6) the benchmark summary must be reachable
             benchmark = call("GET", "/api/benchmark").json()
             client.close()
             return {
@@ -317,6 +417,8 @@ def gate_api_e2e() -> Dict[str, Any]:
                 "approved_run_status": approved_run["status"],
                 "rejected_run_status": rejected_run["status"],
                 "fault_injected_run_status": faulted["status"],
+                "irreversible_run_status": irreversible["status"],
+                "persisted_interventions": len(interventions),
                 "benchmark_available": benchmark.get("available"),
             }
         finally:

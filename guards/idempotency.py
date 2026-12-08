@@ -35,11 +35,13 @@ class IdempotencyGuard:
         *,
         wait_timeout: float = 15.0,
         poll_interval: float = 0.05,
+        lease_seconds: float = 60.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.store = store
         self.wait_timeout = float(wait_timeout)
         self.poll_interval = float(poll_interval)
+        self.lease_seconds = float(lease_seconds)
         self._sleep = sleep
 
     @staticmethod
@@ -70,9 +72,14 @@ class IdempotencyGuard:
         compensable: bool = True,
         on_commit: Optional[Callable[[int, Dict[str, Any]], Awaitable[None]]] = None,
     ) -> IdempotencyOutcome:
-        """Execute fn at most once for a given idempotency key."""
+        """Execute fn at most once for a given idempotency key.
+
+        A key can be claimed again when the previous attempt failed or when a
+        crashed IN_FLIGHT row outlived its lease; a COMMITTED row is always
+        replayed from the ledger instead of repeating the side effect.
+        """
         key = self.build_key(run_id, node_id, action_name, params)
-        state, row = self.store.try_begin_action(
+        state, row = self.store.claim_action(
             run_id=run_id,
             node_id=node_id,
             action_name=action_name,
@@ -80,16 +87,18 @@ class IdempotencyGuard:
             params=params or {},
             compensator=compensator,
             compensable=compensable,
+            lease_seconds=self.lease_seconds,
         )
 
         if state == "claimed" and row is not None:
             ledger_id = int(row["ledger_id"])
+            attempts = int(row.get("attempt_count") or 1)
             try:
                 result = await fn()
             except Exception as exc:
                 self.store.mark_action_failed(ledger_id, str(exc))
                 raise
-            self.store.mark_action_committed(ledger_id, result or {}, 1)
+            self.store.mark_action_committed(ledger_id, result or {}, attempts)
             if on_commit is not None:
                 await on_commit(ledger_id, result or {})
             return IdempotencyOutcome(
@@ -97,7 +106,7 @@ class IdempotencyGuard:
                 deduplicated=False,
                 result=result or {},
                 ledger_id=ledger_id,
-                attempts=1,
+                attempts=attempts,
                 idempotency_key=key,
             )
 

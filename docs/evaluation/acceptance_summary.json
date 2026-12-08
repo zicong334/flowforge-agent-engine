@@ -2,13 +2,13 @@
   "project": "FlowForge Agent Engine",
   "python": "3.13.15",
   "executable": ".\\.venv\\Scripts\\python.exe",
-  "started_at": "2026-12-08T03:06:47",
-  "duration_s": 30.833,
+  "started_at": "2026-12-08T15:43:58",
+  "duration_s": 20.668,
   "gates": [
     {
       "gate": "schema",
       "status": "passed",
-      "duration_s": 1.635,
+      "duration_s": 0.409,
       "error": null,
       "detail": {
         "tables": [
@@ -21,40 +21,44 @@
         ],
         "journal_mode": "wal",
         "busy_timeout_ms": 5000,
-        "required_tables_present": true
+        "required_tables_present": true,
+        "idempotency_unique_indexes": [
+          "sqlite_autoindex_action_ledger_1"
+        ]
       }
     },
     {
       "gate": "pytest",
       "status": "passed",
-      "duration_s": 11.527,
+      "duration_s": 7.92,
       "error": null,
       "detail": {
         "command": ".\\.venv\\Scripts\\python.exe -m pytest tests -q",
         "returncode": 0,
         "output_tail": [
-          ".........................................................                [100%]"
+          "........................................................................ [ 81%]",
+          "................                                                         [100%]"
         ]
       }
     },
     {
       "gate": "benchmark",
       "status": "passed",
-      "duration_s": 12.292,
+      "duration_s": 9.241,
       "error": null,
       "detail": {
         "command": ".\\.venv\\Scripts\\python.exe -m eval.run_benchmark",
         "returncode": 0,
         "total_cases": 121,
         "end_to_end_pass_rate": 1.0,
-        "system_success_rate": 0.6694,
+        "system_success_rate": 0.6612,
         "routing_accuracy": 1.0,
         "retry_recovery_rate": 1.0,
         "rollback_success_rate": 1.0,
         "idempotency_dedupe_rate": 1.0,
         "approval_interception_rate": 1.0,
-        "node_duration_p50_ms": 5.291,
-        "node_duration_p95_ms": 41.069,
+        "node_duration_p50_ms": 2.207,
+        "node_duration_p95_ms": 19.006,
         "hard_boundary_ratio": 0.2149,
         "report": "docs\\evaluation\\benchmark_report.md"
       }
@@ -62,10 +66,10 @@
     {
       "gate": "api_e2e",
       "status": "passed",
-      "duration_s": 5.377,
+      "duration_s": 3.097,
       "error": null,
       "detail": {
-        "command": ".\\.venv\\Scripts\\python.exe -m uvicorn api.main:app --port 64838",
+        "command": ".\\.venv\\Scripts\\python.exe -m uvicorn api.main:app --port 62467",
         "health": "ok",
         "provider": "deterministic-mock",
         "templates": [
@@ -77,6 +81,8 @@
         "approved_run_status": "SUCCEEDED",
         "rejected_run_status": "ROLLED_BACK",
         "fault_injected_run_status": "ROLLED_BACK",
+        "irreversible_run_status": "COMPENSATION_FAILED",
+        "persisted_interventions": 1,
         "benchmark_available": true
       }
     }

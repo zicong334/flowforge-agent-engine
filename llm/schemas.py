@@ -7,6 +7,7 @@ still a number inside [0, 1]) while tolerating the naming noise.
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
@@ -89,10 +90,30 @@ class WorkerActionSpec(BaseModel):
     @field_validator("params", mode="before")
     @classmethod
     def _coerce_params(cls, value: Any) -> Any:
+        """Accept a JSON encoded object, never silently swallow the parameters.
+
+        A model sometimes answers with `params` as a JSON string. That is
+        recoverable, so it is parsed. Anything that is not an object is a
+        schema violation and must raise so the repair loop is triggered -
+        returning `{}` here would drop the parameters without any signal.
+        """
         if value is None:
             return {}
         if isinstance(value, str):
-            return {}
+            text = value.strip()
+            if not text:
+                raise ValueError("params must be a JSON object, got an empty string")
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"params must be a JSON object, got a string that is not JSON: {exc}"
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise ValueError(
+                    f"params must be a JSON object, got {type(parsed).__name__}"
+                )
+            return parsed
         return value
 
 

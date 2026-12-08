@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .dsl import Edge, Node, NodeType, Workflow
 from .errors import DagValidationError
-from .expr import ExpressionError, parse_condition
+from .expr import ExpressionError, is_else_condition, parse_condition
 
 
 @dataclass(frozen=True)
@@ -87,6 +87,12 @@ def validate_dag(dag: Dag, registry: Any = None) -> List[DagIssue]:
     issues: List[DagIssue] = []
     workflow = dag.workflow
 
+    if not workflow.nodes:
+        # an empty workflow would otherwise validate cleanly and then "succeed"
+        # without doing anything at all
+        issues.append(DagIssue("empty_workflow", "workflow declares no nodes"))
+        return issues
+
     seen: Dict[str, int] = {}
     for node in workflow.nodes:
         seen[node.id] = seen.get(node.id, 0) + 1
@@ -117,6 +123,15 @@ def validate_dag(dag: Dag, registry: Any = None) -> List[DagIssue]:
                         node.id,
                     )
                 )
+            elif registry is not None and not registry.get(node.config.action).invocable:
+                issues.append(
+                    DagIssue(
+                        "non_invocable_action",
+                        f"action node {node.id!r} references compensation-only action "
+                        f"{node.config.action!r} which cannot be invoked by a node",
+                        node.id,
+                    )
+                )
         if node.type is NodeType.WORKER_AGENT and not (node.config.target_action or node.config.action):
             issues.append(
                 DagIssue(
@@ -133,7 +148,7 @@ def validate_dag(dag: Dag, registry: Any = None) -> List[DagIssue]:
             issues.append(DagIssue("unknown_edge_target", f"edge target {edge.to!r} is not a node", edge.to))
         if edge.from_ == edge.to:
             issues.append(DagIssue("self_loop", f"edge {edge.from_!r} -> {edge.to!r} is a self loop", edge.from_))
-        if edge.when:
+        if edge.when and not is_else_condition(edge.when):
             try:
                 parse_condition(edge.when)
             except ExpressionError as exc:

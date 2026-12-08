@@ -1,6 +1,7 @@
 """OpenAI-compatible HTTP provider (works with OpenAI, DeepSeek, Qwen, vLLM...)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from typing import Any, Dict, Optional
@@ -31,6 +32,9 @@ class OpenAICompatibleProvider(LLMProvider):
         max_tokens: int = 2048,
         client: Optional[httpx.AsyncClient] = None,
         json_mode: Optional[bool] = None,
+        max_retries: int = 2,
+        retry_base_delay: float = 0.5,
+        send_metadata: Optional[bool] = None,
     ) -> None:
         self.api_key = (
             api_key
@@ -59,6 +63,16 @@ class OpenAICompatibleProvider(LLMProvider):
         self.max_tokens = int(max_tokens)
         default_json_mode = str(os.getenv("FLOWFORGE_JSON_MODE", "1")).lower() not in ("0", "false", "no")
         self.json_mode = default_json_mode if json_mode is None else json_mode
+        # `metadata` is not part of the OpenAI chat/completions contract and several
+        # gateways reject an unknown top level field, so it is opt-in only.
+        default_send_metadata = str(os.getenv("FLOWFORGE_SEND_METADATA", "0")).lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        self.send_metadata = default_send_metadata if send_metadata is None else bool(send_metadata)
+        self.max_retries = max(0, int(max_retries))
+        self.retry_base_delay = float(retry_base_delay)
         self._client = client
         self._owns_client = client is None
 
@@ -75,6 +89,50 @@ class OpenAICompatibleProvider(LLMProvider):
         if self._owns_client and self._client is not None:
             await self._client.aclose()
             self._client = None
+
+    def _backoff_delay(self, attempt: int, retry_after: Optional[str]) -> float:
+        """Exponential backoff, honouring a numeric Retry-After header."""
+        if retry_after:
+            try:
+                return max(0.0, min(float(retry_after), 30.0))
+            except (TypeError, ValueError):
+                pass
+        return min(self.retry_base_delay * (2 ** max(0, attempt - 1)), 8.0)
+
+    async def _post_with_retry(
+        self, client: httpx.AsyncClient, headers: Dict[str, str], body: Dict[str, Any]
+    ) -> httpx.Response:
+        """POST with a light exponential backoff on 429 / 5xx / network timeouts.
+
+        At most `max_retries` extra attempts are made. A 4xx other than 429 is a
+        client side problem and fails immediately.
+        """
+        last_error: Optional[str] = None
+        for attempt in range(1, self.max_retries + 2):
+            try:
+                response = await client.post(
+                    self.endpoint, headers=headers, json=body, timeout=self.timeout
+                )
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_error = f"provider request failed: {exc}"
+                if attempt > self.max_retries:
+                    raise LLMProviderError(last_error, provider=self.name) from exc
+                await asyncio.sleep(self._backoff_delay(attempt, None))
+                continue
+            if response.status_code == 429 or response.status_code >= 500:
+                if attempt > self.max_retries:
+                    raise LLMProviderError(
+                        f"provider returned HTTP {response.status_code}: {response.text[:300]}",
+                        provider=self.name,
+                        status_code=response.status_code,
+                    )
+                await asyncio.sleep(
+                    self._backoff_delay(attempt, response.headers.get("Retry-After"))
+                )
+                continue
+            return response
+        # unreachable: the loop always returns or raises
+        raise LLMProviderError(last_error or "provider request failed", provider=self.name)
 
     async def generate(
         self,
@@ -100,15 +158,12 @@ class OpenAICompatibleProvider(LLMProvider):
         }
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
-        if context:
+        if context and self.send_metadata:
             body["metadata"] = {"flowforge_role": role}
 
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
         client = self._get_client()
-        try:
-            response = await client.post(self.endpoint, headers=headers, json=body, timeout=self.timeout)
-        except httpx.HTTPError as exc:
-            raise LLMProviderError(f"provider request failed: {exc}", provider=self.name) from exc
+        response = await self._post_with_retry(client, headers, body)
 
         if response.status_code >= 400:
             raise LLMProviderError(

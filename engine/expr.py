@@ -12,7 +12,7 @@ so a workflow author can never execute arbitrary code.
 from __future__ import annotations
 
 import ast
-from typing import Any
+from typing import Any, Optional
 
 
 class ExpressionError(ValueError):
@@ -45,7 +45,6 @@ _ALLOWED = (
     ast.Dict,
     ast.Set,
     ast.Load,
-    ast.Slice,
 )
 
 _MAX_NODES = 200
@@ -81,7 +80,12 @@ def normalize_literals(source: str) -> str:
             while end < len(source) and (source[end].isalnum() or source[end] == "_"):
                 end += 1
             word = source[index:end]
-            out.append(_JSON_LITERALS.get(word.lower(), word))
+            previous = out[-1] if out else ""
+            if previous == ".":
+                # an attribute name (obj.null / flags.true) is never a literal
+                out.append(word)
+            else:
+                out.append(_JSON_LITERALS.get(word.lower(), word))
             index = end
             continue
         out.append(char)
@@ -89,10 +93,17 @@ def normalize_literals(source: str) -> str:
     return "".join(out)
 
 
+def is_else_condition(expression: Optional[str]) -> bool:
+    """The reserved 'else' keyword marks a default fallback branch."""
+    return bool(expression) and expression.strip().lower() == "else"
+
+
 def parse_condition(expression: str) -> ast.Expression:
     """Parse and whitelist-check a condition expression."""
     if not expression or not expression.strip():
         raise ExpressionError("empty condition expression")
+    if is_else_condition(expression):
+        raise ExpressionError("the reserved 'else' condition is handled by the router")
     try:
         tree = ast.parse(normalize_literals(expression.strip()), mode="eval")
     except SyntaxError as exc:  # pragma: no cover - defensive

@@ -17,4 +17,9 @@ from engine.factory import build_engine  # noqa: E402
 @pytest.fixture()
 def engine(tmp_path):
     """A fully isolated engine (fresh sqlite files, offline mock provider)."""
-    return build_engine(tmp_path, provider_kind="mock")
+    built = build_engine(tmp_path, provider_kind="mock")
+    try:
+        yield built
+    finally:
+        built.store.close()
+        built.service.close()

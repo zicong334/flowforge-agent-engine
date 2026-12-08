@@ -66,6 +66,12 @@ class DeterministicMockProvider(LLMProvider):
                 usage=self._usage(prompt, "invalid-schema"),
                 model="deterministic-mock",
             )
+        if injector.next_for(target, {"missing_fields"}) is not None:
+            return LLMRaw(
+                text=json.dumps({"note": "the required schema fields are missing"}),
+                usage=self._usage(prompt, "missing-fields"),
+                model="deterministic-mock",
+            )
         broken = injector.next_for(target, {"malformed_json"})
         if broken is not None:
             return LLMRaw(
@@ -95,6 +101,12 @@ class DeterministicMockProvider(LLMProvider):
             return LLMRaw(
                 text=json.dumps({"definitely": "invalid", "score": "not-a-number"}),
                 usage=self._usage("", "invalid-schema"),
+                model="deterministic-mock",
+            )
+        if injector.next_for(target, {"missing_fields"}) is not None:
+            return LLMRaw(
+                text=json.dumps({"note": "the required schema fields are missing"}),
+                usage=self._usage("", "missing-fields"),
                 model="deterministic-mock",
             )
         payload = self._build(role, context, allow_faults=False)

@@ -114,5 +114,13 @@ class CompensationError(FlowForgeError):
     """Compensation could not complete."""
 
 
+class InvalidRunStateError(FlowForgeError):
+    """The run is in a terminal state and cannot be resumed or driven further."""
+
+
+class ApprovalNotFoundError(FlowForgeError):
+    """The approval does not exist or does not belong to the given run."""
+
+
 class ApprovalRejected(FlowForgeError):
     """A human gate explicitly rejected the action."""

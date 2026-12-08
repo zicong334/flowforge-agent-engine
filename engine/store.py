@@ -69,7 +69,9 @@ CREATE TABLE IF NOT EXISTS action_ledger (
     error          TEXT,
     attempt_count  INTEGER NOT NULL DEFAULT 0,
     committed_at   TEXT,
-    compensated_at TEXT
+    compensated_at TEXT,
+    updated_at     TEXT,
+    lease_expires_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_action_ledger_run ON action_ledger(run_id);
 
@@ -123,13 +125,21 @@ def utcnow() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + f".{int((time.time() % 1) * 1000):03d}Z"
 
 
+def utcnow_in(seconds: float) -> str:
+    """UTC timestamp `seconds` in the future (used for idempotency leases)."""
+    moment = time.time() + float(seconds)
+    return (
+        time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(moment))
+        + f".{int((moment % 1) * 1000):03d}Z"
+    )
+
+
 class Store:
     """Thread-safe SQLite store (one connection per operation)."""
 
     def __init__(self, path: str | os.PathLike, *, busy_timeout_ms: int = 5000) -> None:
         self.path = str(path)
         self.busy_timeout_ms = int(busy_timeout_ms)
-        self._lock = threading.Lock()
         self._local = threading.local()
         self._journal_mode = "delete"
         self._ensure_parent()
@@ -174,6 +184,24 @@ class Store:
             mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
             self._journal_mode = mode
             conn.executescript(_SCHEMA)
+            self._migrate(conn)
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Add columns that newer releases introduced (WAL databases persist)."""
+        wanted = {
+            "action_ledger": {
+                "updated_at": "TEXT",
+                "lease_expires_at": "TEXT",
+            },
+        }
+        for table, columns in wanted.items():
+            existing = {
+                row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            for column, decl in columns.items():
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
     # ------------------------------------------------------------------ utils
     def journal_mode(self) -> str:
@@ -248,7 +276,7 @@ class Store:
     def upsert_node(self, run_id: str, node_id: str, node_type: str, **fields: Any) -> None:
         if "status" in fields and isinstance(fields["status"], NodeStatus):
             fields["status"] = fields["status"].value
-        columns = {
+        columns = (
             "status",
             "attempt",
             "started_at",
@@ -257,25 +285,50 @@ class Store:
             "output_json",
             "error",
             "error_type",
-        }
+        )
         allowed = {key: value for key, value in fields.items() if key in columns}
+        merged = {
+            "status": str(allowed.get("status", NodeStatus.PENDING.value)),
+            "attempt": int(allowed.get("attempt", 0) or 0),
+            "started_at": allowed.get("started_at"),
+            "finished_at": allowed.get("finished_at"),
+            "duration_ms": allowed.get("duration_ms"),
+            "output_json": allowed.get("output_json"),
+            "error": allowed.get("error"),
+            "error_type": allowed.get("error_type"),
+        }
         with self.session() as conn:
             conn.execute(
                 """
-                INSERT INTO node_executions (run_id, node_id, node_type, status, attempt)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO node_executions
+                    (run_id, node_id, node_type, status, attempt, started_at, finished_at,
+                     duration_ms, output_json, error, error_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id, node_id) DO UPDATE SET
-                    node_type = excluded.node_type,
-                    status = excluded.status
+                    node_type   = excluded.node_type,
+                    status      = COALESCE(excluded.status, node_executions.status),
+                    attempt     = MAX(node_executions.attempt, COALESCE(excluded.attempt, 0)),
+                    started_at  = COALESCE(excluded.started_at, node_executions.started_at),
+                    finished_at = COALESCE(excluded.finished_at, node_executions.finished_at),
+                    duration_ms = COALESCE(excluded.duration_ms, node_executions.duration_ms),
+                    output_json = COALESCE(excluded.output_json, node_executions.output_json),
+                    error       = COALESCE(excluded.error, node_executions.error),
+                    error_type  = COALESCE(excluded.error_type, node_executions.error_type)
                 """,
-                (run_id, node_id, node_type, str(allowed.get("status", NodeStatus.PENDING.value)), int(allowed.get("attempt", 0))),
+                (
+                    run_id,
+                    node_id,
+                    node_type,
+                    merged["status"],
+                    merged["attempt"],
+                    merged["started_at"],
+                    merged["finished_at"],
+                    merged["duration_ms"],
+                    merged["output_json"],
+                    merged["error"],
+                    merged["error_type"],
+                ),
             )
-            if allowed:
-                assignments = ", ".join(f"{key} = ?" for key in allowed)
-                conn.execute(
-                    f"UPDATE node_executions SET {assignments} WHERE run_id = ? AND node_id = ?",
-                    [*allowed.values(), run_id, node_id],
-                )
 
     def get_nodes(self, run_id: str) -> List[Dict[str, Any]]:
         with self.session() as conn:
@@ -292,7 +345,7 @@ class Store:
         return dict(row) if row else None
 
     # ------------------------------------------------------------ action ledger
-    def try_begin_action(
+    def claim_action(
         self,
         *,
         run_id: str,
@@ -302,19 +355,29 @@ class Store:
         params: Dict[str, Any],
         compensator: Optional[str] = None,
         compensable: bool = True,
+        lease_seconds: float = 60.0,
     ) -> tuple[str, Optional[Dict[str, Any]]]:
-        """Claim the idempotency key.
+        """Claim an idempotency key with a lease.
 
-        Returns ("claimed", None) when this caller owns the side effect, or
-        ("duplicate", row) when another caller already owns / owned it.
+        Returns ("claimed", row) when this caller owns the side effect:
+
+        * the key is fresh, or
+        * the previous attempt failed (status FAILED) and may be retried, or
+        * the row is a stale IN_FLIGHT whose lease expired (crash recovery).
+
+        Returns ("duplicate", row) when a live owner still holds the key.
         """
+        now = utcnow()
+        lease = utcnow_in(lease_seconds)
+        payload = json.dumps(params or {}, ensure_ascii=False, default=str)
         with self.session() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO action_ledger
                     (run_id, node_id, action_name, compensator, compensable,
-                     idempotency_key, params_json, status, attempt_count, committed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                     idempotency_key, params_json, status, attempt_count, committed_at,
+                     updated_at, lease_expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)
                 ON CONFLICT(idempotency_key) DO NOTHING
                 """,
                 (
@@ -324,29 +387,59 @@ class Store:
                     compensator,
                     1 if compensable else 0,
                     idempotency_key,
-                    json.dumps(params or {}, ensure_ascii=False, default=str),
+                    payload,
                     ActionStatus.IN_FLIGHT.value,
-                    0,
+                    now,
+                    lease,
                 ),
             )
-            claimed = cursor.rowcount == 1
+            if cursor.rowcount == 1:
+                row = conn.execute(
+                    "SELECT * FROM action_ledger WHERE idempotency_key = ?", (idempotency_key,)
+                ).fetchone()
+                return ("claimed", dict(row) if row else None)
+
+            # atomic CAS: re-claim a FAILED row or a stale IN_FLIGHT row
+            cursor = conn.execute(
+                """
+                UPDATE action_ledger
+                   SET status = ?, attempt_count = attempt_count + 1, error = NULL,
+                       updated_at = ?, lease_expires_at = ?
+                 WHERE idempotency_key = ?
+                   AND (status = ?
+                        OR (status = ? AND (lease_expires_at IS NULL OR lease_expires_at < ?)))
+                """,
+                (
+                    ActionStatus.IN_FLIGHT.value,
+                    now,
+                    lease,
+                    idempotency_key,
+                    ActionStatus.FAILED.value,
+                    ActionStatus.IN_FLIGHT.value,
+                    now,
+                ),
+            )
             row = conn.execute(
                 "SELECT * FROM action_ledger WHERE idempotency_key = ?", (idempotency_key,)
             ).fetchone()
-        return ("claimed" if claimed else "duplicate", dict(row) if row else None)
+            if cursor.rowcount == 1:
+                return ("claimed", dict(row) if row else None)
+            return ("duplicate", dict(row) if row else None)
 
     def mark_action_committed(self, ledger_id: int, result: Dict[str, Any], attempts: int = 1) -> None:
         with self.session() as conn:
             conn.execute(
                 """
                 UPDATE action_ledger
-                   SET status = ?, result_json = ?, attempt_count = ?, committed_at = ?
+                   SET status = ?, result_json = ?, attempt_count = ?, committed_at = ?,
+                       updated_at = ?, lease_expires_at = NULL, error = NULL
                  WHERE ledger_id = ?
                 """,
                 (
                     ActionStatus.COMMITTED.value,
                     json.dumps(result or {}, ensure_ascii=False, default=str),
                     int(attempts),
+                    utcnow(),
                     utcnow(),
                     int(ledger_id),
                 ),
@@ -355,9 +448,28 @@ class Store:
     def mark_action_failed(self, ledger_id: int, error: str) -> None:
         with self.session() as conn:
             conn.execute(
-                "UPDATE action_ledger SET status = ?, error = ? WHERE ledger_id = ?",
-                (ActionStatus.FAILED.value, error, int(ledger_id)),
+                "UPDATE action_ledger SET status = ?, error = ?, updated_at = ?, "
+                "lease_expires_at = NULL WHERE ledger_id = ?",
+                (ActionStatus.FAILED.value, error, utcnow(), int(ledger_id)),
             )
+
+    def set_action_attempts(self, ledger_id: int, attempts: int) -> None:
+        """Write the real number of action attempts (retries + re-claims)."""
+        with self.session() as conn:
+            conn.execute(
+                "UPDATE action_ledger SET attempt_count = ?, updated_at = ? WHERE ledger_id = ?",
+                (int(attempts), utcnow(), int(ledger_id)),
+            )
+
+    def cancel_pending_approvals(self, run_id: str, reason: str = "run aborted") -> int:
+        """Cancel the approvals that are still pending for a run."""
+        with self.session() as conn:
+            cursor = conn.execute(
+                "UPDATE approvals SET status = ?, comment = ? "
+                "WHERE run_id = ? AND status = ?",
+                (ApprovalStatus.CANCELLED.value, reason, run_id, ApprovalStatus.PENDING.value),
+            )
+            return int(cursor.rowcount)
 
     def get_action(self, ledger_id: int) -> Optional[Dict[str, Any]]:
         with self.session() as conn:

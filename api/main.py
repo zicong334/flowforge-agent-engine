@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
@@ -28,7 +29,13 @@ from pydantic import BaseModel, Field
 
 from actions.faults import FaultInjector
 from engine.dsl import load_workflow
-from engine.errors import DagValidationError, WorkflowValidationError
+from engine.errors import (
+    ApprovalNotFoundError,
+    ConcurrentApprovalError,
+    DagValidationError,
+    InvalidRunStateError,
+    WorkflowValidationError,
+)
 from engine.factory import build_engine
 from engine.runner import RunResult
 
@@ -37,13 +44,50 @@ UI_DIR = PROJECT_ROOT / "ui"
 DATA_DIR = Path(os.getenv("FLOWFORGE_DATA_DIR", str(PROJECT_ROOT / ".tmp" / "flowforge")))
 PROVIDER_KIND = os.getenv("FLOWFORGE_PROVIDER", "auto")
 BENCHMARK_SUMMARY = PROJECT_ROOT / "docs" / "evaluation" / "benchmark_summary.json"
+REAL_BENCHMARK_SUMMARY = (
+    PROJECT_ROOT / "docs" / "evaluation" / "benchmark_summary_real_llm.json"
+)
 
 engine = build_engine(DATA_DIR, provider_kind=PROVIDER_KIND)
+
+
+async def release_resources(target: Any) -> None:
+    """Close the provider HTTP client and the sqlite handles of an engine.
+
+    Shutdown must never raise, so every close is guarded. Exposed as a plain
+    function so it can be tested against a throwaway engine.
+    """
+    provider = getattr(target, "provider", None)
+    aclose = getattr(provider, "aclose", None)
+    if aclose is not None:
+        try:
+            await aclose()
+        except Exception:  # noqa: BLE001 - shutdown must never raise
+            pass
+    for closeable in (getattr(target, "store", None), getattr(target, "service", None)):
+        close = getattr(closeable, "close", None)
+        if close is None:
+            continue
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - shutdown must never raise
+            pass
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Release the provider HTTP client and the sqlite handles on shutdown."""
+    try:
+        yield
+    finally:
+        await release_resources(engine)
+
 
 app = FastAPI(
     title="FlowForge Agent Engine",
     version="0.1.0",
     description="Multi-agent DAG orchestration, reliable action execution, Saga compensation and human approval gates.",
+    lifespan=lifespan,
 )
 
 
@@ -141,9 +185,16 @@ async def start_run(request: RunRequest) -> Dict[str, Any]:
         elif request.workflow_yaml:
             workflow = load_workflow(request.workflow_yaml)
         elif request.workflow_id:
-            workflow = engine.load_template(request.workflow_id)
+            try:
+                workflow = engine.load_template(request.workflow_id)
+            except KeyError as exc:
+                raise HTTPException(
+                    status_code=404, detail=f"unknown workflow template: {request.workflow_id}"
+                ) from exc
         else:
-            raise HTTPException(status_code=400, detail="workflow_id, workflow or workflow_yaml is required")
+            raise HTTPException(
+                status_code=400, detail="workflow_id, workflow or workflow_yaml is required"
+            )
     except HTTPException:
         raise
     except (ValueError, WorkflowValidationError) as exc:
@@ -183,6 +234,8 @@ def get_run(run_id: str) -> Dict[str, Any]:
 
 @app.get("/api/runs/{run_id}/approvals")
 def get_approvals(run_id: str) -> Dict[str, Any]:
+    if engine.store.get_run(run_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown run {run_id}")
     return {"approvals": [item.to_dict() for item in engine.runner.approvals.list(run_id)]}
 
 
@@ -196,12 +249,17 @@ async def decide_approval(run_id: str, approval_id: str, request: DecisionReques
             actor=request.actor,
             comment=request.comment,
         )
-    except KeyError as exc:
+    except ApprovalNotFoundError as exc:
+        # the approval does not exist or belongs to a different run
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConcurrentApprovalError as exc:
+        # somebody else decided the same approval first
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except InvalidRunStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:  # concurrent double decision
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    # any other failure is an internal error and must surface as 500
     return {"run": _detail(run_id)}
 
 
@@ -211,19 +269,36 @@ async def resume_run(run_id: str) -> Dict[str, Any]:
         await engine.runner.resume(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except InvalidRunStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"run": _detail(run_id)}
 
 
 @app.get("/api/benchmark")
 def benchmark() -> Dict[str, Any]:
-    if not BENCHMARK_SUMMARY.exists():
-        return {"available": False, "summary": None}
-    try:
-        summary = json.loads(BENCHMARK_SUMMARY.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return {"available": False, "summary": None, "error": str(exc)}
-    summary.pop("failures", None)
-    return {"available": True, "summary": summary}
+    payload: Dict[str, Any] = {
+        "available": False,
+        "summary": None,
+        "failures": [],
+        "real_llm": None,
+    }
+    if BENCHMARK_SUMMARY.exists():
+        try:
+            summary = json.loads(BENCHMARK_SUMMARY.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            payload["error"] = str(exc)
+        else:
+            payload["available"] = True
+            payload["summary"] = summary
+            # the failing cases are reported as they are - never hidden
+            payload["failures"] = summary.get("failures", [])
+            payload["failure_count"] = len(payload["failures"])
+    if REAL_BENCHMARK_SUMMARY.exists():
+        try:
+            payload["real_llm"] = json.loads(REAL_BENCHMARK_SUMMARY.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            payload["real_llm_error"] = str(exc)
+    return payload
 
 
 if UI_DIR.exists():

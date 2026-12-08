@@ -123,6 +123,28 @@ class SagaManager:
             comp_id = int(row["comp_id"])
             ledger_id = row.get("ledger_id")
             node_id = row.get("node_id") or ""
+            settled = row.get("status")
+
+            if settled in (
+                CompensationStatus.COMPENSATED.value,
+                CompensationStatus.SKIPPED_NON_COMPENSABLE.value,
+            ):
+                # already settled by an earlier compensation pass: never repeat
+                # the external compensation action
+                if settled == CompensationStatus.COMPENSATED.value:
+                    compensated_count += 1
+                entries.append(
+                    CompensationEntry(
+                        comp_id=comp_id,
+                        action_name=action_name,
+                        compensator=compensator,
+                        compensable=compensable,
+                        status=settled,
+                        ledger_id=ledger_id,
+                        error=row.get("error"),
+                    )
+                )
+                continue
 
             if not compensable:
                 self.store.update_compensation(

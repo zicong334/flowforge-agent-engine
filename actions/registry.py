@@ -170,9 +170,9 @@ async def _create_change_ticket(ctx: ActionContext) -> Dict[str, Any]:
     ActionRegistry.apply_injected_fault(ctx)
     params = ctx.params or {}
     return ctx.service.create_change_ticket(
-        title=params.get("title", "release change request"),
-        owner=params.get("owner", "oncall"),
-        env=params.get("env", "prod"),
+        title=params.get("title") or "release change request",
+        owner=params.get("owner") or "oncall",
+        env=params.get("env") or "prod",
         client_token=ctx.idempotency_key,
     )
 
@@ -189,8 +189,8 @@ async def _run_preflight_check(ctx: ActionContext) -> Dict[str, Any]:
     ActionRegistry.apply_injected_fault(ctx)
     params = ctx.params or {}
     return ctx.service.run_preflight_check(
-        service=params.get("service", "core-api"),
-        env=params.get("env", "prod"),
+        service=params.get("service") or "core-api",
+        env=params.get("env") or "prod",
     )
 
 
@@ -198,9 +198,9 @@ async def _update_rollout_config(ctx: ActionContext) -> Dict[str, Any]:
     ActionRegistry.apply_injected_fault(ctx)
     params = ctx.params or {}
     return ctx.service.update_rollout_config(
-        service=params.get("service", "core-api"),
-        version=params.get("version", "v2"),
-        traffic_percent=int(params.get("traffic_percent", 10)),
+        service=params.get("service") or "core-api",
+        version=params.get("version") or "v2",
+        traffic_percent=int(params.get("traffic_percent") or 10),
         client_token=ctx.idempotency_key,
     )
 
@@ -215,8 +215,8 @@ async def _trigger_release_webhook(ctx: ActionContext) -> Dict[str, Any]:
     ActionRegistry.apply_injected_fault(ctx)
     params = ctx.params or {}
     return ctx.service.trigger_release_webhook(
-        service=params.get("service", "core-api"),
-        version=params.get("version", "v2"),
+        service=params.get("service") or "core-api",
+        version=params.get("version") or "v2",
         client_token=ctx.idempotency_key,
     )
 
@@ -225,8 +225,8 @@ async def _trigger_rollback_webhook(ctx: ActionContext) -> Dict[str, Any]:
     ActionRegistry.apply_injected_fault(ctx)
     params = ctx.params or {}
     return ctx.service.trigger_rollback_webhook(
-        service=params.get("service", "core-api"),
-        version=params.get("version", "v2"),
+        service=params.get("service") or "core-api",
+        version=params.get("version") or "v2",
         client_token=ctx.idempotency_key,
     )
 
@@ -235,9 +235,9 @@ async def _send_oncall_alert(ctx: ActionContext) -> Dict[str, Any]:
     ActionRegistry.apply_injected_fault(ctx)
     params = ctx.params or {}
     return ctx.service.send_oncall_alert(
-        message=params.get("message", "release needs attention"),
-        channel=params.get("channel", "oncall"),
-        severity=params.get("severity", "sev2"),
+        message=params.get("message") or "release needs attention",
+        channel=params.get("channel") or "oncall",
+        severity=params.get("severity") or "sev2",
         client_token=ctx.idempotency_key,
     )
 
@@ -329,7 +329,11 @@ def build_default_registry(
             handler=_trigger_rollback_webhook,
             compensable=False,
             side_effecting=True,
-            invocable=False,
+            # Unlike close_change_ticket / revert_rollout_config this one is also a
+            # legitimate *forward* business action: a workflow may call it
+            # explicitly as an emergency stop-loss step (see the
+            # auto_rollback_on_failure template). It therefore stays invocable.
+            invocable=True,
             role="compensator",
         )
     )

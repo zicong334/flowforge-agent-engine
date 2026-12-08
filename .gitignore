@@ -10,6 +10,10 @@ __pycache__/
 # local probe artifacts
 .write_probe
 
+# local operational helpers (quota probe / quota resume). They drive the local
+# desktop automation, not the engine, so they are deliberately kept out of the repo.
+scripts/
+
 # local databases & state
 *.db
 *.sqlite3

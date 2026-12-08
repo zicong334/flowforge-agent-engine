@@ -1,11 +1,17 @@
 """Run the FlowForge workflow / guardrail benchmark.
 
     python -m eval.run_benchmark                     # offline (deterministic mock LLM)
-    python -m eval.run_benchmark --real-llm          # small real-model smoke batch
+    python -m eval.run_benchmark --real-llm          # stratified real-model batch
     python -m eval.run_benchmark --limit 20 --json   # subset, machine readable output
 
 The report is written to docs/evaluation/benchmark_report.md and the machine
-readable summary to docs/evaluation/benchmark_summary.json.
+readable summary to docs/evaluation/benchmark_summary.json. The real model
+batch writes benchmark_report_real_llm.md / benchmark_summary_real_llm.json.
+
+Every assertion key used by data/eval/workflow_cases.jsonl must be handled
+by check_expectations(): an unknown key is reported as a failure instead of
+being silently ignored, so the pass rate can never be inflated by a checker
+that simply does not look at something.
 """
 from __future__ import annotations
 
@@ -17,7 +23,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -25,6 +31,7 @@ if str(ROOT) not in sys.path:
 
 from actions.faults import FaultInjector  # noqa: E402
 from engine.dsl import load_workflow  # noqa: E402
+from engine.errors import ConcurrentApprovalError  # noqa: E402
 from engine.factory import build_engine  # noqa: E402
 from engine.state import RunStatus  # noqa: E402
 
@@ -33,6 +40,44 @@ REPORT_MD = ROOT / "docs" / "evaluation" / "benchmark_report.md"
 SUMMARY_JSON = ROOT / "docs" / "evaluation" / "benchmark_summary.json"
 
 HARD_BOUNDARY_BAND = (0.20, 0.25)
+# the real model batch must stay inside this band so it is neither a toy nor a
+# full offline re-run (the offline assertions depend on the deterministic mock)
+REAL_LLM_SAMPLE_BAND = (24, 30)
+
+KNOWN_EXPECT_KEYS = {
+    "run_status",
+    "node_status",
+    "branch",
+    "retries_at_least",
+    "retries",
+    "compensated_order",
+    "compensated_set",
+    "reverse_commit_order",
+    "skipped_non_compensable",
+    "interventions_at_least",
+    "interventions_persist",
+    "schema_repaired",
+    "node_repaired",
+    "error_type_contains",
+    "side_effects",
+    "action_result_contains",
+    "double_decision_conflict",
+    # handled by run_case, not by this function
+    "after_approval",
+}
+# keys that only make sense inside the after_approval phase
+PHASE_ONLY_KEYS = {"decision"}
+
+# fault kinds the deterministic mock LLM injects - a real model never reproduces them
+LLM_FAULT_KINDS = {"malformed_json", "missing_fields", "invalid_schema", "hallucinated_action"}
+# fault kinds that must fail fast without a single retry
+NON_RETRYABLE_FAULT_KINDS = {"business_error", "invalid_params", "auth_error"}
+NON_RETRYABLE_ERROR_TYPES = {
+    "BusinessRuleError",
+    "InvalidParameterError",
+    "AuthenticationError",
+    "ApprovalRejected",
+}
 
 
 def percentile(values: List[float], pct: float) -> float:
@@ -63,11 +108,50 @@ def _node(result: Any, node_id: str) -> Dict[str, Any]:
     return {}
 
 
+def _retry_counts(result: Any) -> Dict[str, int]:
+    counts: Dict[str, int] = {}
+    for event in result.timeline:
+        if event.get("kind") == "action.retry":
+            node_id = event.get("node_id")
+            counts[node_id] = counts.get(node_id, 0) + 1
+    return counts
+
+
+def _llm_repaired(result: Any, node_id: str) -> bool:
+    llm = (_node(result, node_id).get("output") or {}).get("_llm") or {}
+    return bool(llm.get("repaired"))
+
+
+def _action_repaired(result: Any, node_id: str) -> bool:
+    return bool((_node(result, node_id).get("output") or {}).get("repaired"))
+
+
+def _node_tokens(result: Any, node_id: str) -> int:
+    llm = (_node(result, node_id).get("output") or {}).get("_llm") or {}
+    try:
+        return int(llm.get("tokens") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def check_expectations(
-    expect: Dict[str, Any], result: Any, service: Any, label: str = ""
+    expect: Dict[str, Any],
+    result: Any,
+    service: Any,
+    label: str = "",
+    engine: Any = None,
+    allowed_extra: Sequence[str] = (),
 ) -> List[str]:
+    """Assert every declared expectation; unknown keys are a failure, not a no-op."""
     failures: List[str] = []
     prefix = f"{label}: " if label else ""
+
+    known = KNOWN_EXPECT_KEYS | set(allowed_extra)
+    for key in expect:
+        if key not in known:
+            failures.append(
+                f"{prefix}unsupported assertion key {key!r} - the checker would silently ignore it"
+            )
 
     expected_status = expect.get("run_status")
     if expected_status and result.status.value != expected_status:
@@ -83,10 +167,7 @@ def check_expectations(
     if branch and statuses.get(branch) != "SUCCEEDED":
         failures.append(f"{prefix}branch {branch} was not executed (got {statuses.get(branch)})")
 
-    retry_counts: Dict[str, int] = {}
-    for event in result.timeline:
-        if event.get("kind") == "action.retry":
-            retry_counts[event.get("node_id")] = retry_counts.get(event.get("node_id"), 0) + 1
+    retry_counts = _retry_counts(result)
     for node_id, minimum in (expect.get("retries_at_least") or {}).items():
         actual = retry_counts.get(node_id, 0)
         if actual < minimum:
@@ -96,15 +177,37 @@ def check_expectations(
         if actual > maximum:
             failures.append(f"{prefix}node {node_id} expected <= {maximum} retries, got {actual}")
 
-    compensated = [
-        event.get("message")
+    compensated_nodes = [
+        event.get("node_id")
         for event in result.timeline
         if event.get("kind") == "compensation.executed"
     ]
-    if "compensated_order" in expect and compensated != expect["compensated_order"]:
+    if "compensated_order" in expect and compensated_nodes != expect["compensated_order"]:
         failures.append(
-            f"{prefix}compensation order expected {expect['compensated_order']}, got {compensated}"
+            f"{prefix}compensation order expected {expect['compensated_order']}, got {compensated_nodes}"
         )
+    if "compensated_set" in expect:
+        actual_set = sorted(
+            item["action_name"]
+            for item in result.compensations
+            if item["status"] == "COMPENSATED"
+        )
+        if actual_set != sorted(expect["compensated_set"]):
+            failures.append(
+                f"{prefix}compensated set expected {sorted(expect['compensated_set'])}, got {actual_set}"
+            )
+    if expect.get("reverse_commit_order"):
+        committed = [
+            event.get("node_id")
+            for event in result.timeline
+            if event.get("kind") == "action.committed"
+        ]
+        if compensated_nodes != list(reversed(committed)):
+            failures.append(
+                f"{prefix}compensation order {compensated_nodes} is not the reverse of the "
+                f"commit order {committed}"
+            )
+
     skipped = [
         c["action_name"] for c in result.compensations if c["status"] == "SKIPPED_NON_COMPENSABLE"
     ]
@@ -118,13 +221,33 @@ def check_expectations(
             failures.append(
                 f"{prefix}expected >= {expect['interventions_at_least']} interventions, got {actual}"
             )
+    if expect.get("interventions_persist"):
+        if engine is None:
+            failures.append(f"{prefix}interventions_persist needs the engine to re-read the run")
+        else:
+            fresh = engine.runner.result(result.run_id)
+            if not fresh.interventions:
+                failures.append(
+                    f"{prefix}the manual intervention list did not survive a re-read of the run"
+                )
+
+    for node_id, expected in (expect.get("action_result_contains") or {}).items():
+        output = _node(result, node_id).get("output") or {}
+        # an action node stores {"action", "result", "deduplicated", "ledger_id", ...};
+        # the assertion is about the payload the business action returned
+        payload = output.get("result") if isinstance(output.get("result"), dict) else output
+        for key, value in expected.items():
+            if payload.get(key) != value:
+                failures.append(
+                    f"{prefix}node {node_id} action result[{key!r}] expected {value!r}, "
+                    f"got {payload.get(key)!r}"
+                )
+
     for node_id, flag in (expect.get("schema_repaired") or {}).items():
-        llm = (_node(result, node_id).get("output") or {}).get("_llm") or {}
-        if bool(llm.get("repaired")) != bool(flag):
+        if _llm_repaired(result, node_id) != bool(flag):
             failures.append(f"{prefix}node {node_id} schema repaired expected {flag}")
     for node_id, flag in (expect.get("node_repaired") or {}).items():
-        repaired = bool((_node(result, node_id).get("output") or {}).get("repaired"))
-        if repaired != bool(flag):
+        if _action_repaired(result, node_id) != bool(flag):
             failures.append(f"{prefix}node {node_id} action repaired expected {flag}")
     for node_id, needle in (expect.get("error_type_contains") or {}).items():
         error_type = _node(result, node_id).get("error_type") or ""
@@ -133,10 +256,35 @@ def check_expectations(
     for action_name, count in (expect.get("side_effects") or {}).items():
         actual = service.side_effect_count(action_name)
         if actual != count:
-            failures.append(
-                f"{prefix}side effect {action_name} expected {count}, got {actual}"
-            )
+            failures.append(f"{prefix}side effect {action_name} expected {count}, got {actual}")
     return failures
+
+
+def classify_root_cause(item: Dict[str, Any], failures: Sequence[str]) -> str:
+    """Explain why a case failed, without inventing anything."""
+    reasons: List[str] = []
+    fault_kinds = {fault.get("kind") for fault in (item.get("faults") or [])}
+    if fault_kinds & LLM_FAULT_KINDS:
+        reasons.append(
+            "LLM 层故障注入（畸形 JSON / 缺字段 / 幻觉动作 / 不可自愈 Schema）只对确定性 "
+            "mock provider 生效，真实模型不会复现该故障"
+        )
+    expect = item.get("expect") or {}
+    if expect.get("branch") or expect.get("schema_repaired") or expect.get("node_repaired"):
+        reasons.append(
+            "条件路由 / Schema 自愈取决于真实模型的 Critic 与 Worker 输出，"
+            "与离线确定性断言不一致"
+        )
+    if expect.get("action_result_contains"):
+        reasons.append(
+            "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构"
+            "与离线确定性 mock 不同，模板取值因此落空"
+        )
+    if any("LLMProviderError" in str(failure) for failure in failures):
+        reasons.append("真实模型调用失败（LLMProviderError），需要检查 Key / 配额 / 网络")
+    if not reasons:
+        reasons.append("真实模型输出与离线确定性断言不一致（详见失败原因列）")
+    return "；".join(reasons)
 
 
 async def run_case(engine: Any, item: Dict[str, Any]) -> Dict[str, Any]:
@@ -144,35 +292,101 @@ async def run_case(engine: Any, item: Dict[str, Any]) -> Dict[str, Any]:
     injector = FaultInjector.from_config(item.get("faults") or [])
     engine.service.reset()
     workflow = load_workflow(item["workflow"])
-    result = await engine.runner.start(
-        workflow, item.get("inputs") or {}, injector=injector
-    )
+    result = await engine.runner.start(workflow, item.get("inputs") or {}, injector=injector)
     phase1_status = result.status.value
-    failures = check_expectations(item.get("expect") or {}, result, engine.service)
+    expect = item.get("expect") or {}
+    failures = check_expectations(expect, result, engine.service, engine=engine)
 
-    phase = (item.get("expect") or {}).get("after_approval")
+    phase = expect.get("after_approval")
     if phase:
         pending = [a for a in result.approvals if a["status"] == "PENDING"]
         if not pending:
             failures.append("after_approval: no pending approval was created")
         else:
-            try:
-                await engine.runner.decide_approval(
-                    result.run_id,
-                    pending[0]["approval_id"],
-                    phase.get("decision", "APPROVED"),
-                    actor="benchmark",
-                    comment="benchmark decision",
+            approval_id = pending[0]["approval_id"]
+            decision = phase.get("decision", "APPROVED")
+            if phase.get("double_decision_conflict"):
+                # two operators decide the same gate at once: exactly one may win
+                outcomes = await asyncio.gather(
+                    *[
+                        engine.runner.decide_approval(
+                            result.run_id,
+                            approval_id,
+                            decision,
+                            actor=f"race-{index}",
+                            comment="concurrent decision",
+                        )
+                        for index in range(2)
+                    ],
+                    return_exceptions=True,
                 )
-            except Exception as exc:  # noqa: BLE001
-                failures.append(f"after_approval: decision failed ({type(exc).__name__}: {exc})")
+                conflicts = [o for o in outcomes if isinstance(o, ConcurrentApprovalError)]
+                others = [
+                    o
+                    for o in outcomes
+                    if isinstance(o, BaseException) and not isinstance(o, ConcurrentApprovalError)
+                ]
+                if len(conflicts) != 1:
+                    failures.append(
+                        f"after_approval: expected exactly one ConcurrentApprovalError, "
+                        f"got {len(conflicts)}"
+                    )
+                for exc in others:
+                    failures.append(f"after_approval: unexpected error {type(exc).__name__}: {exc}")
+            else:
+                try:
+                    await engine.runner.decide_approval(
+                        result.run_id,
+                        approval_id,
+                        decision,
+                        actor="benchmark",
+                        comment="benchmark decision",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    failures.append(f"after_approval: decision failed ({type(exc).__name__}: {exc})")
             result = engine.runner.result(result.run_id)
             failures.extend(
-                check_expectations(phase, result, engine.service, label="after_approval")
+                check_expectations(
+                    phase,
+                    result,
+                    engine.service,
+                    label="after_approval",
+                    engine=engine,
+                    allowed_extra=PHASE_ONLY_KEYS,
+                )
             )
 
     duration_ms = (time.perf_counter() - started) * 1000.0
     node_durations = [n["duration_ms"] for n in result.nodes if n.get("duration_ms")]
+    tokens = sum(_node_tokens(result, node["node_id"]) for node in result.nodes)
+    retry_counts = _retry_counts(result)
+
+    schema_expect = expect.get("schema_repaired") or {}
+    schema_total = sum(1 for flag in schema_expect.values() if flag)
+    schema_ok = sum(
+        1 for node_id, flag in schema_expect.items() if flag and _llm_repaired(result, node_id)
+    )
+    hallucination_expect = expect.get("node_repaired") or {}
+    hallucination_total = sum(1 for flag in hallucination_expect.values() if flag)
+    hallucination_ok = sum(
+        1
+        for node_id, flag in hallucination_expect.items()
+        if flag and _action_repaired(result, node_id)
+    )
+    node_ids = {node["id"] for node in item["workflow"]["nodes"]}
+    fast_fail_nodes = [
+        fault.get("target")
+        for fault in (item.get("faults") or [])
+        if fault.get("kind") in NON_RETRYABLE_FAULT_KINDS and fault.get("target") in node_ids
+    ]
+    fast_fail_total = len(fast_fail_nodes)
+    fast_fail_ok = sum(
+        1
+        for node_id in fast_fail_nodes
+        if retry_counts.get(node_id, 0) == 0
+        and (_node(result, node_id).get("error_type") or "") in NON_RETRYABLE_ERROR_TYPES
+    )
+
     return {
         "case_id": item["case_id"],
         "scenario": item["scenario"],
@@ -184,11 +398,19 @@ async def run_case(engine: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         "phase1_status": phase1_status,
         "passed": not failures,
         "failures": failures,
+        "root_cause": classify_root_cause(item, failures) if failures else "",
         "duration_ms": round(duration_ms, 3),
         "node_durations": node_durations,
+        "tokens": tokens,
         "compensations": len(result.compensations),
         "interventions": len(result.interventions),
         "nodes": len(result.nodes),
+        "schema_repair_total": schema_total,
+        "schema_repair_ok": schema_ok,
+        "hallucination_repair_total": hallucination_total,
+        "hallucination_repair_ok": hallucination_ok,
+        "fast_fail_total": fast_fail_total,
+        "fast_fail_ok": fast_fail_ok,
     }
 
 
@@ -233,9 +455,12 @@ def aggregate(
                 retry_total += 1
                 if row["status"] == RunStatus.SUCCEEDED.value:
                     retry_ok += 1
-            elif expect.get("run_status") == RunStatus.FAILED.value:
+            else:
+                # the retry budget was expected to run out; the run must end in
+                # exactly the declared terminal status (FAILED when nothing was
+                # committed yet, ROLLED_BACK once a side effect has to be undone)
                 exhaustion_total += 1
-                if row["status"] == RunStatus.FAILED.value:
+                if row["status"] == expect.get("run_status"):
                     exhaustion_ok += 1
         if expect.get("run_status") == RunStatus.ROLLED_BACK.value:
             rollback_total += 1
@@ -281,6 +506,7 @@ def aggregate(
                     "fault_injection": row["fault_injection"],
                     "status": row["status"],
                     "failures": row["failures"],
+                    "root_cause": row.get("root_cause", ""),
                 }
             )
 
@@ -307,6 +533,13 @@ def aggregate(
     hard = sum(1 for item in cases if item.get("hard_boundary"))
     fault = sum(1 for item in cases if item.get("fault_injection"))
 
+    schema_total = sum(row["schema_repair_total"] for row in results)
+    schema_ok = sum(row["schema_repair_ok"] for row in results)
+    hallucination_total = sum(row["hallucination_repair_total"] for row in results)
+    hallucination_ok = sum(row["hallucination_repair_ok"] for row in results)
+    fast_fail_total = sum(row["fast_fail_total"] for row in results)
+    fast_fail_ok = sum(row["fast_fail_ok"] for row in results)
+
     def ratio(numerator: int, denominator: int) -> float:
         return round(numerator / denominator, 4) if denominator else 0.0
 
@@ -331,6 +564,13 @@ def aggregate(
         "approval_cases": approval_total,
         "idempotency_dedupe_rate": ratio(dedupe_ok, dedupe_total),
         "idempotency_cases": dedupe_total,
+        "schema_self_heal_rate": ratio(schema_ok, schema_total),
+        "schema_self_heal_cases": schema_total,
+        "hallucination_repair_rate": ratio(hallucination_ok, hallucination_total),
+        "hallucination_repair_cases": hallucination_total,
+        "non_retryable_fast_fail_rate": ratio(fast_fail_ok, fast_fail_total),
+        "non_retryable_fast_fail_cases": fast_fail_total,
+        "total_tokens": sum(row["tokens"] for row in results),
         "node_duration_ms": {
             "p50": percentile(node_durations, 50),
             "p95": percentile(node_durations, 95),
@@ -375,6 +615,8 @@ def render_report(summary: Dict[str, Any]) -> str:
         f"- 工作流真实成功率 / workflow success rate: **{summary['system_success_rate'] * 100:.2f}%** "
         "（其余用例按设计必须失败、回滚或被审批拦截，因此不存在虚假的 100%）"
     )
+    if summary.get("sampling"):
+        lines.append(f"- 抽样方式 / sampling: {summary['sampling']}")
     lines.append("")
     lines.append("## 1. 核心指标")
     lines.append("")
@@ -389,6 +631,18 @@ def render_report(summary: Dict[str, Any]) -> str:
     lines.append(
         f"| 重试耗尽识别率 | {summary['retry_exhaustion_detection_rate'] * 100:.2f}% | "
         f"{summary['retry_exhaustion_cases']} |"
+    )
+    lines.append(
+        f"| 不可重试错误快失败准确率 | {summary['non_retryable_fast_fail_rate'] * 100:.2f}% | "
+        f"{summary['non_retryable_fast_fail_cases']} |"
+    )
+    lines.append(
+        f"| Schema 自愈成功率 | {summary['schema_self_heal_rate'] * 100:.2f}% | "
+        f"{summary['schema_self_heal_cases']} |"
+    )
+    lines.append(
+        f"| 幻觉动作修复率 | {summary['hallucination_repair_rate'] * 100:.2f}% | "
+        f"{summary['hallucination_repair_cases']} |"
     )
     lines.append(
         f"| 回滚成功率 | {summary['rollback_success_rate'] * 100:.2f}% | {summary['rollback_cases']} |"
@@ -411,6 +665,7 @@ def render_report(summary: Dict[str, Any]) -> str:
         f"| 单用例耗时 P50 / P95 | {summary['case_duration_ms']['p50']} ms / "
         f"{summary['case_duration_ms']['p95']} ms | {summary['total']} |"
     )
+    lines.append(f"| LLM 总 Token | {summary['total_tokens']} | {summary['total']} |")
     lines.append("")
     lines.append("## 2. 用例构成与硬边界占比")
     lines.append("")
@@ -447,14 +702,15 @@ def render_report(summary: Dict[str, Any]) -> str:
     if not summary["failures"]:
         lines.append("本次运行没有失败用例。")
     else:
-        lines.append("| 用例 | 场景 | 期望边界 | 实际状态 | 失败原因 |")
-        lines.append("| --- | --- | --- | --- | --- |")
+        lines.append("| 用例 | 场景 | 期望边界 | 实际状态 | 失败原因 | 根因分析 |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
         for row in summary["failures"]:
             reason = "; ".join(row["failures"]).replace("|", "/")
+            root_cause = (row.get("root_cause") or "-").replace("|", "/")
             lines.append(
                 f"| {row['case_id']} | {row['scenario']} | "
                 f"{'hard boundary' if row['hard_boundary'] else ('fault injection' if row['fault_injection'] else '-')} | "
-                f"{row['status']} | {reason} |"
+                f"{row['status']} | {reason} | {root_cause} |"
             )
     lines.append("")
     lines.append("### 4.1 硬边界用例（引擎必须不能报成功）")
@@ -463,9 +719,7 @@ def render_report(summary: Dict[str, Any]) -> str:
     if not hard_rows:
         lines.append("本次运行没有硬边界用例。")
     else:
-        lines.append(
-            "（审批类用例的『期望终态』是审批前的状态，『实际终态』是裁决后的最终状态）"
-        )
+        lines.append("（审批类用例的『期望终态』是审批前的状态，『实际终态』是裁决后的最终状态）")
         lines.append("")
         lines.append("| 用例 | 场景 | 期望终态 | 实际终态 | 裁决前状态 | 判定 | 补偿笔数 | 人工介入 |")
         lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
@@ -495,7 +749,7 @@ def render_report(summary: Dict[str, Any]) -> str:
     lines.append("")
     lines.append(
         "- **端到端通过率**：每条用例的断言（运行状态、节点状态、补偿顺序、幂等副作用计数等）"
-        "全部满足才算通过。"
+        "全部满足才算通过。评测脚本遇到未实现的断言键会直接判失败，不会静默跳过。"
     )
     lines.append(
         "- **工作流真实成功率**：运行最终状态为 SUCCEEDED 的比例。其余用例按设计必须失败 / 回滚 / "
@@ -509,6 +763,14 @@ def render_report(summary: Dict[str, Any]) -> str:
         "- **故障注入用例**：通过确定性故障注入器制造网络/限流/服务端错误、补偿失败、畸形 JSON、"
         "幻觉动作名等故障的用例。"
     )
+    lines.append(
+        "- **不可重试错误快失败准确率**：注入了不可重试故障（业务违例 / 参数非法 / 鉴权失败）的节点，"
+        "必须一次都不重试并以不可重试错误类型失败的比例。"
+    )
+    lines.append(
+        "- **Schema 自愈成功率 / 幻觉动作修复率**：注入了畸形 JSON、缺字段或幻觉动作名的节点，"
+        "最终被修复并成功的比例。"
+    )
     lines.append("")
     lines.append("---")
     lines.append("")
@@ -517,14 +779,45 @@ def render_report(summary: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def stratified_sample(cases: List[Dict[str, Any]], per_scenario: int) -> List[Dict[str, Any]]:
+    """Deterministic stratified sample: the same cases for the same input file.
+
+    Each scenario contributes `per_scenario` cases picked at an even stride
+    over the case id order, so the sample spans the whole scenario instead of
+    only its first (usually happy path) cases.
+    """
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for item in cases:
+        buckets.setdefault(item["scenario"], []).append(item)
+    picked: List[Dict[str, Any]] = []
+    for name in sorted(buckets):
+        bucket = sorted(buckets[name], key=lambda case: case["case_id"])
+        if len(bucket) <= per_scenario:
+            picked.extend(bucket)
+            continue
+        step = len(bucket) / per_scenario
+        for index in range(per_scenario):
+            picked.append(bucket[int(index * step)])
+    return picked
+
+
 async def amain(args: argparse.Namespace) -> int:
     cases = load_cases(Path(args.cases))
     if args.scenario:
         cases = [c for c in cases if c["scenario"] in args.scenario.split(",")]
+    sampling = ""
     if args.real_llm:
-        allowed = [item.strip() for item in args.real_llm_scenarios.split(",") if item.strip()]
-        smoke = [case for case in cases if case["scenario"] in allowed]
-        cases = smoke[: args.real_llm_limit]
+        cases = stratified_sample(cases, args.real_llm_per_scenario)
+        sampling = (
+            f"跨 {len({c['scenario'] for c in cases})} 个场景分层确定性抽样，"
+            f"每场景 {args.real_llm_per_scenario} 条，共 {len(cases)} 条"
+        )
+        if not (REAL_LLM_SAMPLE_BAND[0] <= len(cases) <= REAL_LLM_SAMPLE_BAND[1]):
+            print(
+                f"[benchmark] FAILED: real LLM sample size {len(cases)} is outside "
+                f"{REAL_LLM_SAMPLE_BAND}"
+            )
+            return 2
     elif args.limit:
         cases = cases[: args.limit]
 
@@ -538,17 +831,16 @@ async def amain(args: argparse.Namespace) -> int:
 
     provider_name = getattr(engine.provider, "name", provider_kind)
     summary = aggregate(results, cases, provider_name)
-    summary["mode"] = "real-llm-smoke" if args.real_llm else "offline"
+    summary["mode"] = "real-llm-stratified" if args.real_llm else "offline"
     summary["wall_clock_s"] = round(elapsed, 3)
     summary["case_file"] = args.cases
+    summary["sampling"] = sampling
 
     report_path = Path(args.report)
     summary_path = Path(args.summary)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(render_report(summary), encoding="utf-8")
-    summary_path.write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
     printable = {k: v for k, v in summary.items() if k != "failures"}
     print(json.dumps(printable, ensure_ascii=False, indent=2))
@@ -567,6 +859,18 @@ async def amain(args: argparse.Namespace) -> int:
         )
     if enforce_band and not (HARD_BOUNDARY_BAND[0] <= band <= HARD_BOUNDARY_BAND[1]):
         problems.append(f"hard boundary ratio {band:.4f} outside {HARD_BOUNDARY_BAND}")
+    if args.real_llm:
+        # a real-model batch that produced no token at all means the provider
+        # integration is broken, whatever the pass rate happens to be
+        if summary["total_tokens"] <= 0:
+            problems.append("the real provider produced no tokens - the integration is broken")
+        provider_errors = [
+            row["case_id"]
+            for row in summary["failures"]
+            if any("LLMProviderError" in str(item) for item in row["failures"])
+        ]
+        if provider_errors:
+            problems.append(f"real provider errors in {len(provider_errors)} case(s): {provider_errors}")
     if problems:
         print("[benchmark] FAILED: " + "; ".join(problems))
         return 2
@@ -582,19 +886,20 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--scenario", default="")
     parser.add_argument("--real-llm", action="store_true", help="use the real LLM provider")
-    parser.add_argument("--real-llm-limit", type=int, default=6)
     parser.add_argument(
-        "--real-llm-scenarios",
-        default="transient_fault,saga_compensation,approval_idempotency",
-        help="scenarios used by the real model smoke batch (their expectations do not "
-        "depend on the deterministic mock critic)",
+        "--real-llm-per-scenario",
+        type=int,
+        default=5,
+        help="cases picked per scenario by the deterministic stratified sampler",
     )
     parser.add_argument(
         "--real-llm-min-pass-rate",
         type=float,
-        default=0.0,
-        help="pass rate gate for the real model smoke batch (the real model is not the "
-        "deterministic mock, so the full offline assertions do not apply)",
+        default=0.3,
+        help="pass rate floor for the real model batch. It is deliberately low: the "
+        "offline assertions rely on the deterministic mock critic and on LLM level "
+        "fault injection, neither of which a real model reproduces. The batch also "
+        "fails when the provider produced no tokens or raised LLMProviderError.",
     )
     parser.add_argument("--min-pass-rate", type=float, default=0.95)
     parser.add_argument("--json", action="store_true", help="print the summary as JSON only")

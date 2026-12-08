@@ -49,6 +49,7 @@ class CircuitBreaker:
         self._clock = clock
         self._failures: Dict[str, int] = {}
         self._opened_at: Dict[str, float] = {}
+        self._probing: Dict[str, bool] = {}
 
     def state(self, key: str) -> str:
         if key in self._opened_at:
@@ -58,13 +59,26 @@ class CircuitBreaker:
         return "closed"
 
     def allow(self, key: str) -> bool:
-        return self.state(key) != "open"
+        """Gate one call; a half open circuit only lets a single probe through."""
+        state = self.state(key)
+        if state == "open":
+            return False
+        if state == "half_open":
+            if self._probing.get(key):
+                # the cooldown is over but the probe has not reported back yet:
+                # do not let the whole waiting crowd through at once
+                return False
+            self._probing[key] = True
+            return True
+        return True
 
     def record_success(self, key: str) -> None:
         self._failures.pop(key, None)
         self._opened_at.pop(key, None)
+        self._probing.pop(key, None)
 
     def record_failure(self, key: str) -> None:
+        self._probing.pop(key, None)
         count = self._failures.get(key, 0) + 1
         self._failures[key] = count
         if count >= self.config.threshold:
@@ -103,8 +117,8 @@ async def execute_with_retry(
             result = await fn(attempt)
         except ActionError as exc:
             if not exc.retryable:
-                if breaker is not None and key is not None:
-                    breaker.record_failure(key)
+                # a parameter / auth / business rule error is a caller problem, not
+                # an infrastructure outage: it must never trip or pollute the breaker
                 raise
             if breaker is not None and key is not None:
                 breaker.record_failure(key)

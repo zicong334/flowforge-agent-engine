@@ -31,6 +31,7 @@ FAULT_KINDS: Set[str] = {
     "malformed_json",
     "hallucinated_action",
     "invalid_schema",
+    "missing_fields",
 }
 
 

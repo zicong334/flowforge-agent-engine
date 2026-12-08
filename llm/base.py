@@ -204,42 +204,33 @@ class LLMProvider(ABC):
         usage = LLMUsage()
         started = time.perf_counter()
         last_error = "unknown error"
-        text = ""
         attempts = 0
         repaired = False
+        raw: Optional[LLMRaw] = None
 
-        for attempt in range(1, self.max_schema_attempts + 1):
-            attempts = attempt
-            raw = await self.generate(prompt, role=role, schema=schema, context=context)
+        # The budget counts *LLM calls*, not validation rounds: the first call is
+        # generate(), every later call is repair() on the previous raw answer.
+        # This keeps the total number of backend calls <= max_schema_attempts and
+        # makes `attempts` an honest telemetry value.
+        budget = max(1, int(self.max_schema_attempts))
+        while attempts < budget:
+            attempts += 1
+            if raw is None:
+                raw = await self.generate(prompt, role=role, schema=schema, context=context)
+            else:
+                raw = await self.repair(
+                    raw.text, last_error, role=role, schema=schema, context=context
+                )
+                repaired = True
             usage.add(raw.usage)
-            text = raw.text
             try:
                 value = self.validate(raw.text, model, role=role, schema=schema)
             except (ValueError, SchemaValidationError) as exc:
                 last_error = str(exc)
-                if attempt >= self.max_schema_attempts:
-                    break
-                fixed = await self.repair(raw.text, last_error, role=role, schema=schema, context=context)
-                usage.add(fixed.usage)
-                attempts += 1
-                repaired = True
-                try:
-                    value = self.validate(fixed.text, model, role=role, schema=schema)
-                except (ValueError, SchemaValidationError) as repair_exc:
-                    last_error = str(repair_exc)
-                    continue
-                return LLMResult(
-                    value=value,
-                    raw_text=fixed.text,
-                    attempts=attempts,
-                    usage=usage,
-                    latency_ms=(time.perf_counter() - started) * 1000.0,
-                    provider=self.name,
-                    repaired=True,
-                )
+                continue
             return LLMResult(
                 value=value,
-                raw_text=text,
+                raw_text=raw.text,
                 attempts=attempts,
                 usage=usage,
                 latency_ms=(time.perf_counter() - started) * 1000.0,

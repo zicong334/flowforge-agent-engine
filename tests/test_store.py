@@ -23,7 +23,7 @@ def test_all_tables_exist(engine):
 
 
 def test_idempotency_key_is_unique(engine):
-    first, row = engine.store.try_begin_action(
+    first, row = engine.store.claim_action(
         run_id="r",
         node_id="n",
         action_name="create_change_ticket",
@@ -31,7 +31,7 @@ def test_idempotency_key_is_unique(engine):
         params={},
     )
     assert first == "claimed"
-    second, row2 = engine.store.try_begin_action(
+    second, row2 = engine.store.claim_action(
         run_id="r",
         node_id="n",
         action_name="create_change_ticket",
@@ -42,8 +42,39 @@ def test_idempotency_key_is_unique(engine):
     assert row2["ledger_id"] == row["ledger_id"]
 
 
+def test_failed_row_can_be_reclaimed_but_committed_row_cannot(engine):
+    state, row = engine.store.claim_action(
+        run_id="r",
+        node_id="n",
+        action_name="create_change_ticket",
+        idempotency_key="retry-key",
+        params={},
+    )
+    assert state == "claimed"
+    engine.store.mark_action_failed(row["ledger_id"], "boom")
+    state2, row2 = engine.store.claim_action(
+        run_id="r",
+        node_id="n",
+        action_name="create_change_ticket",
+        idempotency_key="retry-key",
+        params={},
+    )
+    assert state2 == "claimed"
+    assert int(row2["attempt_count"]) == 2
+    engine.store.mark_action_committed(row2["ledger_id"], {"ok": True}, 2)
+    state3, row3 = engine.store.claim_action(
+        run_id="r",
+        node_id="n",
+        action_name="create_change_ticket",
+        idempotency_key="retry-key",
+        params={},
+    )
+    assert state3 == "duplicate"
+    assert row3["status"] == "COMMITTED"
+
+
 def test_duplicate_insert_raises_at_the_database_level(engine):
-    engine.store.try_begin_action(
+    engine.store.claim_action(
         run_id="r",
         node_id="n",
         action_name="create_change_ticket",
