@@ -1,6 +1,6 @@
 # FlowForge 评测报告 / Benchmark Report
 
-- 生成时间 / generated: 2026-12-08T15:43:54
+- 生成时间 / generated: 2026-12-08T15:50:27
 - 评测后端 / provider: deterministic-mock
 - 运行模式 / mode: offline
 - 用例总数 / cases: **121**
@@ -21,8 +21,8 @@
 | 补偿失败判定准确率 | 100.00% | 5 |
 | 审批拦截率 | 100.00% | 20 |
 | 幂等去重率 | 100.00% | 7 |
-| 节点耗时 P50 / P95 | 2.207 ms / 19.006 ms | 504 个节点 |
-| 单用例耗时 P50 / P95 | 31.283 ms / 300.103 ms | 121 |
+| 节点耗时 P50 / P95 | 4.558 ms / 24.039 ms | 504 个节点 |
+| 单用例耗时 P50 / P95 | 36.599 ms / 341.713 ms | 121 |
 | LLM 总 Token | 34327 | 121 |
 
 ## 2. 用例构成与硬边界占比
@@ -39,12 +39,12 @@
 
 | 场景 | 用例数 | 通过 | 通过率 | 运行成功数 | P95 耗时 |
 | --- | --- | --- | --- | --- | --- |
-| approval_idempotency | 20 | 20 | 100.00% | 16 | 398.164 ms |
-| conditional_routing | 20 | 20 | 100.00% | 20 | 300.103 ms |
-| dag_parallel_critic | 25 | 25 | 100.00% | 25 | 339.242 ms |
-| llm_schema_healing | 16 | 16 | 100.00% | 11 | 50.759 ms |
-| saga_compensation | 20 | 20 | 100.00% | 0 | 347.949 ms |
-| transient_fault | 20 | 20 | 100.00% | 8 | 446.028 ms |
+| approval_idempotency | 20 | 20 | 100.00% | 16 | 378.138 ms |
+| conditional_routing | 20 | 20 | 100.00% | 20 | 647.638 ms |
+| dag_parallel_critic | 25 | 25 | 100.00% | 25 | 371.544 ms |
+| llm_schema_healing | 16 | 16 | 100.00% | 11 | 355.668 ms |
+| saga_compensation | 20 | 20 | 100.00% | 0 | 362.455 ms |
+| transient_fault | 20 | 20 | 100.00% | 8 | 341.713 ms |
 
 ## 4. 失败与边界案例拆解
 
