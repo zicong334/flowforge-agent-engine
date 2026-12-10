@@ -1,0 +1,77 @@
+{
+  "project": "FlowForge Agent Engine",
+  "git_sha": "a1733503dc0bba39a5a213803f13749cb0bb8ed8",
+  "python": "3.13.15",
+  "provider": "offline mock",
+  "seed": 20261210,
+  "started_at": "2026-12-10T13:11:59+00:00",
+  "waves": [
+    {
+      "name": "wave_a_sse_50_readers",
+      "concurrency": 50,
+      "approval_status": 200,
+      "readers_ok": 50,
+      "readers_errors": [],
+      "all_got_end": true,
+      "all_seq_monotonic_from_first": true,
+      "events_per_reader_min": 27,
+      "connect_ms": {
+        "p50": 77.57,
+        "p95": 198.21,
+        "p99": 207.6,
+        "max": 207.6,
+        "n": 50
+      },
+      "total_ms": {
+        "p50": 402.33,
+        "p95": 414.74,
+        "p99": 454.85,
+        "max": 454.85,
+        "n": 50
+      },
+      "wall_s": 0.479,
+      "final_run_status": "SUCCEEDED"
+    },
+    {
+      "name": "wave_b_approval_30_race",
+      "concurrency": 30,
+      "winners": 1,
+      "winning_decision": "APPROVED",
+      "conflicts_409": 29,
+      "unexpected": [],
+      "final_run_status": "SUCCEEDED",
+      "latency_ms": {
+        "p50": 55.17,
+        "p95": 64.26,
+        "p99": 65.37,
+        "max": 65.37,
+        "n": 30
+      },
+      "wall_s": 0.082
+    },
+    {
+      "name": "wave_c_same_key_replay_50",
+      "concurrency": 50,
+      "side_effect_executions": 1,
+      "executed_threads": 1,
+      "deduplicated_threads": 49,
+      "unique_keys": 1,
+      "ledger_rows": 1,
+      "latency_ms": {
+        "p50": 239.21,
+        "p95": 782.29,
+        "p99": 997.29,
+        "max": 997.29,
+        "n": 50
+      },
+      "wall_s": 1.099
+    }
+  ],
+  "invariants": {
+    "sse_all_readers_completed": true,
+    "approval_single_winner": true,
+    "replay_one_execution_one_row": true
+  },
+  "passed": true,
+  "finished_at": "2026-12-10T13:12:07+00:00"
+}
