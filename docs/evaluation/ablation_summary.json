@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-10T07:27:01Z",
+  "generated_at": "2026-12-10T07:53:39Z",
   "case_file": "data\\eval\\workflow_cases.jsonl",
   "cases": 121,
   "control": {
@@ -8,7 +8,7 @@
     "passed": 121,
     "failed": 0,
     "failed_case_ids": [],
-    "wall_clock_s": 7.22
+    "wall_clock_s": 5.23
   },
   "axes": {
     "saga": {
@@ -50,7 +50,7 @@
         "S5-009",
         "S5-010"
       ],
-      "wall_clock_s": 7.09,
+      "wall_clock_s": 5.13,
       "targeted": 28,
       "targeted_detected": 28,
       "problems": []
@@ -82,7 +82,7 @@
         "S5-019",
         "S5-020"
       ],
-      "wall_clock_s": 7.12,
+      "wall_clock_s": 5.19,
       "targeted": 20,
       "targeted_detected": 20,
       "problems": []
@@ -128,7 +128,7 @@
         "S5-016",
         "S5-017"
       ],
-      "wall_clock_s": 7.36,
+      "wall_clock_s": 5.4,
       "targeted": 7,
       "targeted_detected": 3,
       "problems": []

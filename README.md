@@ -1,5 +1,9 @@
 # FlowForge Agent Engine
 
+![CI](https://github.com/zicong334/flowforge-agent-engine/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+
 > 多 Agent 工作流编排与动作执行引擎 —— 面向「企业研发发布变更与故障自动止损」的可落地编排内核。
 >
 > 关键词：**DAG 编排 / 可靠动作执行 / Saga 补偿回滚 / 人机审批门禁 / 幂等与断点续跑 / SSE 事件流**
@@ -404,7 +408,7 @@ class LLMProvider(ABC):
 ### 9.1 安装
 
 ```powershell
-git clone <your-fork-url> flowforge-agent-engine
+git clone https://github.com/zicong334/flowforge-agent-engine.git
 cd flowforge-agent-engine
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -497,6 +501,8 @@ $env:FLOWFORGE_PROVIDER = "real"
 
 ## 10. 工程卫生
 
+- GitHub Actions CI（`.github/workflows/ci.yml`）：Python 3.11 / 3.12 / 3.13 矩阵，每次 push 跑
+  全量 pytest + 评测集一致性校验 + 离线基准（闸门生效）+ 负控消融，全程无需任何 API Key。
 - 独立虚拟环境 `.venv/`，所有命令统一用 `.venv` 的解释器执行。
 - `.gitignore` 忽略 `.venv/`、`__pycache__/`、`*.db`、`*.sqlite3`、`.tmp/`、`.env`
   以及一切 AI 规划草稿目录（`.plan/`、`.planning/`、`.ai_drafts/`、`drafts/` 等），仓库可直接公开。

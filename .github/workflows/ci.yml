@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: pytest + benchmark + ablation (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Test suite (concurrency + red-team included)
+        run: python -m pytest
+
+      - name: Eval set is in sync with its generator
+        run: python -m eval.gen_cases --check
+
+      - name: Offline deterministic benchmark (121 cases, gated)
+        run: python -m eval.run_benchmark --json > /dev/null
+
+      - name: Negative-control guardrail ablation (gated)
+        run: python -m eval.ablation
