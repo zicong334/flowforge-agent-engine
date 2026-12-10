@@ -105,7 +105,12 @@ class ApprovalManager:
             raise ConcurrentApprovalError(
                 f"approval {approval_id} was already decided as {row.get('status')!r}"
             )
-        return ApprovalRecord.from_row(self.store.get_approval(approval_id) or {})
+        record = ApprovalRecord.from_row(self.store.get_approval(approval_id) or {})
+        self.store.publish(
+            record.run_id, "approval", approval_id=approval_id, node_id=record.node_id,
+            status=record.status, decided_by=actor,
+        )
+        return record
 
     def get(self, approval_id: str) -> Optional[ApprovalRecord]:
         row = self.store.get_approval(approval_id)

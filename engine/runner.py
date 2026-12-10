@@ -26,6 +26,7 @@ from actions.faults import FaultInjector
 from actions.registry import ActionRegistry
 from engine.dag import Dag, build_dag, validate_workflow
 from engine.dsl import Node, NodeType, Workflow, load_workflow
+from engine.events import EventHub
 from engine.errors import (
     ActionNotFound,
     ActionTimeoutError,
@@ -124,6 +125,9 @@ class WorkflowRunner:
         self.idempotency = IdempotencyGuard(store, wait_timeout=idempotency_wait)
         self.saga = SagaManager(store, registry)
         self.approvals = ApprovalManager(store)
+        #: every persisted state change reaches this hub via Store.publish
+        self.events = EventHub()
+        store.events = self.events
         self._run_locks: Dict[str, asyncio.Lock] = {}
 
     def _run_lock(self, run_id: str) -> asyncio.Lock:

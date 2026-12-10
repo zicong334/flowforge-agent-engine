@@ -8,11 +8,17 @@ GET  /api/templates/{template_id}        one template as a DSL document
 POST /api/runs                           start a run (template id or custom DSL)
 GET  /api/runs                           recent runs
 GET  /api/runs/{run_id}                  run detail: nodes, timings, ledger, saga stack
+GET  /api/runs/{run_id}/events           SSE feed: run / node / approval state changes
 GET  /api/runs/{run_id}/approvals        the approval records of a run
 POST /api/runs/{run_id}/approvals/{id}   approve or reject a gate
 POST /api/runs/{run_id}/resume           resume a paused / interrupted run
 GET  /api/benchmark                      the latest benchmark summary
 GET  /                                   the single page monitoring console
+
+POST /api/runs accepts "mode": "async" - it then validates the DAG,
+accepts with 202 + run_id and drives the run as a background task; the
+client follows progress on the SSE endpoint instead of holding the
+request open. Sync mode (the default) keeps the old blocking contract.
 
 Security: when FLOWFORGE_SERVICE_TOKEN is set, every POST under /api/ must
 carry the matching X-FlowForge-Token header (401 otherwise). With the
@@ -20,19 +26,22 @@ variable unset the service runs in dev mode without auth.
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import os
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Set
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from actions.faults import FaultInjector
+from engine.dag import validate_workflow
 from engine.dsl import load_workflow
 from engine.errors import (
     ApprovalNotFoundError,
@@ -43,6 +52,10 @@ from engine.errors import (
 )
 from engine.factory import build_engine
 from engine.runner import RunResult
+from engine.state import TERMINAL_RUN_STATUSES, RunStatus
+
+TERMINAL_VALUES = {status.value for status in TERMINAL_RUN_STATUSES}
+BACKGROUND_TASKS: Set["asyncio.Task[Any]"] = set()
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = PROJECT_ROOT / "ui"
@@ -132,6 +145,19 @@ class RunRequest(BaseModel):
     workflow_yaml: Optional[str] = None
     inputs: Dict[str, Any] = Field(default_factory=dict)
     faults: List[Dict[str, Any]] = Field(default_factory=list)
+    mode: str = Field(
+        default="sync",
+        description="sync waits for the run to settle; async returns 202 with the "
+        "run_id and the work continues in the background (watch it via /events SSE)",
+    )
+
+    @field_validator("mode")
+    @classmethod
+    def _validate_mode(cls, value: str) -> str:
+        lowered = str(value).lower()
+        if lowered not in ("sync", "async"):
+            raise ValueError("mode must be 'sync' or 'async'")
+        return lowered
 
 
 class DecisionRequest(BaseModel):
@@ -141,6 +167,22 @@ class DecisionRequest(BaseModel):
 
 
 # -------------------------------------------------------------------- helpers
+def _spawn(coro: Any, *, what: str) -> "asyncio.Task[Any]":
+    """Fire-and-forget with a strong reference and a loud failure log."""
+    task = asyncio.create_task(coro)
+    BACKGROUND_TASKS.add(task)
+
+    def _done(finished: "asyncio.Task[Any]") -> None:
+        BACKGROUND_TASKS.discard(finished)
+        if not finished.cancelled():
+            error = finished.exception()
+            if error is not None:
+                print(f"[api] background {what} failed: {type(error).__name__}: {error}", flush=True)
+
+    task.add_done_callback(_done)
+    return task
+
+
 def _topology(workflow_json: Dict[str, Any], nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
     status_map = {item["node_id"]: item for item in nodes}
     items: List[Dict[str, Any]] = []
@@ -240,6 +282,27 @@ async def start_run(request: RunRequest) -> Dict[str, Any]:
         injector = FaultInjector.from_config(request.faults or [])
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=f"invalid fault config: {exc}") from exc
+
+    if request.mode == "async":
+        # validate before accepting: a 202 must mean the run row will exist
+        try:
+            validate_workflow(workflow, engine.registry)
+        except DagValidationError as exc:
+            raise HTTPException(
+                status_code=422, detail={"message": str(exc), "issues": exc.issues}
+            ) from exc
+        run_id = uuid.uuid4().hex
+        _spawn(
+            engine.runner.start(
+                workflow, request.inputs or {}, run_id=run_id, injector=injector
+            ),
+            what=f"run {run_id}",
+        )
+        return JSONResponse(
+            status_code=202,
+            content={"run_id": run_id, "status": RunStatus.RUNNING.value, "mode": "async"},
+        )
+
     try:
         result = await engine.runner.start(workflow, request.inputs or {}, injector=injector)
     except DagValidationError as exc:
@@ -269,6 +332,57 @@ def list_runs(limit: int = 30) -> Dict[str, Any]:
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: str) -> Dict[str, Any]:
     return _detail(run_id)
+
+
+@app.get("/api/runs/{run_id}/events")
+async def run_events(run_id: str) -> Any:
+    """SSE feed of run / node / approval state changes.
+
+    Replays the hub's bounded per-run buffer from seq 0, then follows until
+    the run reaches a terminal status. Runs older than the buffer (or started
+    before a restart) fall back to a database snapshot poll, so the stream is
+    complete from the caller's point of view either way.
+    """
+    hub = engine.runner.events
+    for _ in range(20):  # grace for the async-accepted run whose row is a tick old
+        if engine.store.get_run(run_id) is not None or hub.has(run_id):
+            break
+        await asyncio.sleep(0.1)
+    else:
+        raise HTTPException(status_code=404, detail=f"unknown run {run_id}")
+
+    async def stream() -> AsyncIterator[str]:
+        cursor = 0
+        tick = 0
+        last_snapshot: Optional[str] = None
+        while True:
+            for event in hub.poll(run_id, cursor):
+                cursor = int(event["seq"])
+                yield f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+            row = engine.store.get_run(run_id)
+            if not hub.poll(run_id, cursor) and row is not None and not hub.has(run_id):
+                # pre-buffer history (server restart): synthesise a snapshot event
+                snapshot = json.dumps(
+                    {"kind": "snapshot", "run_id": run_id, "status": row["status"]},
+                    ensure_ascii=False,
+                )
+                if snapshot != last_snapshot:
+                    last_snapshot = snapshot
+                    yield f"data: {snapshot}\n\n"
+            if row is not None and row["status"] in TERMINAL_VALUES:
+                if not hub.poll(run_id, cursor):
+                    yield "event: end\ndata: {\"status\": \"%s\"}\n\n" % row["status"]
+                    return
+            if tick and tick % 100 == 0:
+                yield ": ping\n\n"  # keep proxies from buffering a quiet stream
+            tick += 1
+            await asyncio.sleep(0.1)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/runs/{run_id}/approvals")

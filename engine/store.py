@@ -150,8 +150,22 @@ class Store:
         self.busy_timeout_ms = int(busy_timeout_ms)
         self._local = threading.local()
         self._journal_mode = "delete"
+        #: optional engine.events.EventHub, attached by WorkflowRunner.
+        self.events: Any = None
         self._ensure_parent()
         self._init_schema()
+
+    def publish(self, run_id: str, kind: str, **fields: Any) -> None:
+        """Best-effort state-change telemetry; never breaks a committed write."""
+        hub = self.events
+        if hub is None:
+            return
+        try:
+            event = {"kind": kind, "run_id": run_id, "ts": utcnow()}
+            event.update(fields)
+            hub.publish(run_id, event)
+        except Exception:  # noqa: BLE001 - telemetry is strictly best effort
+            pass
 
     # ------------------------------------------------------------- connections
     def _ensure_parent(self) -> None:
@@ -284,6 +298,8 @@ class Store:
                 f"UPDATE workflow_runs SET {assignments} WHERE run_id = ?",
                 [*allowed.values(), run_id],
             )
+        if "status" in allowed:
+            self.publish(run_id, "run", status=allowed["status"])
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
         with self.session() as conn:
@@ -354,6 +370,14 @@ class Store:
                     merged["error"],
                     merged["error_type"],
                 ),
+            )
+        if "status" in allowed:
+            self.publish(
+                run_id,
+                "node",
+                node_id=node_id,
+                status=merged["status"],
+                error_type=merged["error_type"],
             )
 
     def get_nodes(self, run_id: str) -> List[Dict[str, Any]]:
@@ -495,7 +519,10 @@ class Store:
                 "WHERE run_id = ? AND status = ?",
                 (ApprovalStatus.CANCELLED.value, reason, run_id, ApprovalStatus.PENDING.value),
             )
-            return int(cursor.rowcount)
+            count = int(cursor.rowcount)
+        if count:
+            self.publish(run_id, "approvals_cancelled", count=count, reason=reason)
+        return count
 
     def get_action(self, ledger_id: int) -> Optional[Dict[str, Any]]:
         with self.session() as conn:
@@ -601,6 +628,8 @@ class Store:
                     utcnow(),
                 ),
             )
+        self.publish(run_id, "approval", approval_id=approval_id, node_id=node_id,
+                     status=ApprovalStatus.PENDING.value)
         return approval_id
 
     def decide_approval(

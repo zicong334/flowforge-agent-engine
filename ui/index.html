@@ -317,10 +317,12 @@ function runWorkflow() {
   if (!state.current) { return; }
   $("runBtn").disabled = true;
   $("runHint").textContent = "触发中…";
+  var useStream = typeof EventSource !== "undefined";
   var payload = {
     workflow_id: state.current.id,
     inputs: { env: $("inEnv").value || "prod", version: $("inVersion").value || "v2" },
-    faults: collectFaults()
+    faults: collectFaults(),
+    mode: useStream ? "async" : "sync"
   };
   api("/api/runs", {
     method: "POST",
@@ -329,13 +331,62 @@ function runWorkflow() {
   }).then(function (data) {
     state.runId = data.run_id;
     $("resumeBtn").disabled = false;
-    applyDetail(data.run);
-    $("runHint").textContent = "运行 " + data.run_id + " 已启动。";
-    poll();
+    if (data.run) { applyDetail(data.run); }
+    $("runHint").textContent = "运行 " + data.run_id + " 已启动" + (useStream ? "（SSE 实时）" : "（轮询）") + "。";
+    if (useStream) { watchStream(); } else { poll(); }
   }).catch(function (err) {
     $("runHint").textContent = "触发失败：" + err.message;
     $("runBtn").disabled = false;
   });
+}
+
+function watchStream() {
+  if (state.source) { state.source.close(); state.source = null; }
+  var src = new EventSource("/api/runs/" + state.runId + "/events");
+  state.source = src;
+  var lastSeq = 0;
+  src.onmessage = function (ev) {
+    var data;
+    try { data = JSON.parse(ev.data); } catch (e) { return; }
+    if (data.seq) {
+      if (data.seq <= lastSeq) { return; }
+      lastSeq = data.seq;
+    }
+    scheduleRefresh();
+  };
+  src.addEventListener("end", function () {
+    src.close();
+    state.source = null;
+    refreshRun().then(finishWatch);
+  });
+  src.onerror = function () {
+    // EventSource auto-reconnects while OPEN/CONNECTING; only fall back to
+    // polling once the stream is definitively closed (server gone / 404).
+    if (src.readyState === EventSource.CLOSED) {
+      state.source = null;
+      poll();
+    }
+  };
+}
+
+function scheduleRefresh() {
+  if (state.refreshPending) { return; }
+  state.refreshPending = setTimeout(function () {
+    state.refreshPending = null;
+    refreshRun();
+  }, 120);
+}
+
+function refreshRun() {
+  return api("/api/runs/" + state.runId).then(function (detail) {
+    applyDetail(detail);
+    return detail;
+  }).catch(function () { return null; });
+}
+
+function finishWatch() {
+  $("runBtn").disabled = false;
+  $("runHint").textContent = "运行结束：" + (state.detail ? state.detail.status : "?");
 }
 
 function poll() {
