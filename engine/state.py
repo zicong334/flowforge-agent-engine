@@ -67,7 +67,9 @@ TERMINAL_RUN_STATUSES = frozenset(
     }
 )
 
-#: Legal transitions, used for documentation and runtime assertions.
+#: Legal transitions, enforced at runtime by :meth:`Store.update_run`.
+#: Self transitions (old == new) are always allowed: writers may re-assert the
+#: current status while refreshing other fields.
 RUN_STATUS_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     RunStatus.PENDING: {RunStatus.RUNNING, RunStatus.FAILED},
     RunStatus.RUNNING: {
@@ -91,3 +93,13 @@ RUN_STATUS_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     RunStatus.ROLLED_BACK: set(),
     RunStatus.COMPENSATION_FAILED: set(),
 }
+
+
+def is_legal_run_transition(old: RunStatus, new: RunStatus) -> bool:
+    """True when ``old -> new`` is a legal edge of the run status machine.
+
+    A missing key (unknown status) is treated as illegal, never as permissive.
+    """
+    if old == new:
+        return True
+    return new in RUN_STATUS_TRANSITIONS.get(old, set())

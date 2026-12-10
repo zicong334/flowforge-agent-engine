@@ -21,7 +21,15 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
-from .state import ActionStatus, ApprovalStatus, CompensationStatus, NodeStatus, RunStatus
+from .errors import IllegalTransitionError
+from .state import (
+    ActionStatus,
+    ApprovalStatus,
+    CompensationStatus,
+    NodeStatus,
+    RunStatus,
+    is_legal_run_transition,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS workflow_runs (
@@ -245,7 +253,7 @@ class Store:
                 ),
             )
 
-    def update_run(self, run_id: str, **fields: Any) -> None:
+    def update_run(self, run_id: str, *, force: bool = False, **fields: Any) -> None:
         allowed = {key: value for key, value in fields.items() if key in _RUN_FIELDS}
         if not allowed:
             return
@@ -254,6 +262,24 @@ class Store:
             allowed["status"] = allowed["status"].value
         assignments = ", ".join(f"{key} = ?" for key in allowed)
         with self.session() as conn:
+            if "status" in allowed:
+                new_status = str(allowed["status"])
+                try:
+                    new_enum = RunStatus(new_status)
+                except ValueError as exc:
+                    raise IllegalTransitionError(
+                        f"unknown run status {new_status!r}"
+                    ) from exc
+                row = conn.execute(
+                    "SELECT status FROM workflow_runs WHERE run_id = ?", (run_id,)
+                ).fetchone()
+                if row is not None and row["status"] != new_status and not force:
+                    old_enum = RunStatus(row["status"])
+                    if not is_legal_run_transition(old_enum, new_enum):
+                        raise IllegalTransitionError(
+                            f"illegal run transition {old_enum.value} -> "
+                            f"{new_enum.value} for run {run_id}"
+                        )
             conn.execute(
                 f"UPDATE workflow_runs SET {assignments} WHERE run_id = ?",
                 [*allowed.values(), run_id],

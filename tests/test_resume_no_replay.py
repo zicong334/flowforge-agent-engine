@@ -91,7 +91,9 @@ async def test_resume_after_crash_reuses_the_ledger(engine):
     ledger_before = len(engine.store.list_actions(result.run_id))
     assert effects_before == 1
 
-    # the process died right after the side effect was committed
+    # the process died right after the side effect was committed. The run row
+    # reads SUCCEEDED only because the test ran it to completion first; force
+    # simulates the RUNNING status a crashed process would have left behind.
     engine.store.upsert_node(
         result.run_id,
         "create_ticket",
@@ -99,7 +101,9 @@ async def test_resume_after_crash_reuses_the_ledger(engine):
         status=NodeStatus.RUNNING,
         started_at="2026-01-01T00:00:00Z",
     )
-    engine.store.update_run(result.run_id, status=RunStatus.RUNNING.value)
+    engine.store.update_run(
+        result.run_id, force=True, status=RunStatus.RUNNING.value
+    )
 
     result2 = await engine.runner.resume(result.run_id)
     assert engine.service.side_effect_count("create_change_ticket") == effects_before

@@ -124,3 +124,7 @@ class ApprovalNotFoundError(FlowForgeError):
 
 class ApprovalRejected(FlowForgeError):
     """A human gate explicitly rejected the action."""
+
+
+class IllegalTransitionError(FlowForgeError):
+    """A run status write that is not an edge of RUN_STATUS_TRANSITIONS."""
