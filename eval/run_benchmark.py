@@ -2,11 +2,18 @@
 
     python -m eval.run_benchmark                     # offline (deterministic mock LLM)
     python -m eval.run_benchmark --real-llm          # stratified real-model batch
+    python -m eval.run_benchmark --real-llm --real-llm-repeats 3 \
+        --price-per-1m-tokens 0.14                   # 30x3 stability + cost batch
     python -m eval.run_benchmark --limit 20 --json   # subset, machine readable output
 
 The report is written to docs/evaluation/benchmark_report.md and the machine
 readable summary to docs/evaluation/benchmark_summary.json. The real model
 batch writes benchmark_report_real_llm.md / benchmark_summary_real_llm.json.
+With --real-llm-repeats N (requires --real-llm) the batch runs N times over
+the same deterministic sample and the report gains a multi-round section:
+k-of-N per-case stability, pass-rate mean/std, and the pooled LLM
+self-generated error rate / repair-recovery rate (nodes with no injected
+fault), plus a blended cost estimate from --price-per-1m-tokens.
 
 Every assertion key used by data/eval/workflow_cases.jsonl must be handled
 by check_expectations(): an unknown key is reported as a failure instead of
@@ -138,6 +145,46 @@ def _llm_repaired(result: Any, node_id: str) -> bool:
 
 def _action_repaired(result: Any, node_id: str) -> bool:
     return bool((_node(result, node_id).get("output") or {}).get("repaired"))
+
+
+def _llm_self_telemetry(result: Any, item: Dict[str, Any]) -> Dict[str, int]:
+    """Errors the model produced by itself, with no injected fault at that node.
+
+    A first answer that failed validation and needed a repair round (schema
+    loop or the ActionSpec required-params contract), or a node that
+    hard-failed on SchemaValidationError, counts as a self-generated error;
+    recovery means the node still ended SUCCEEDED. In real-LLM batches this is
+    the number the guardrails absorb without any scripted fault - the offline
+    mock never triggers it, so the metric stays 0 there by construction.
+    """
+    injected = {
+        fault.get("target")
+        for fault in (item.get("faults") or [])
+        if fault.get("kind") in LLM_FAULT_KINDS
+    }
+    calls = errors = recovered = 0
+    for node in result.nodes:
+        node_id = node["node_id"]
+        if node_id in injected:
+            continue
+        out = node.get("output") or {}
+        tel = out.get("_llm") or {}
+        if tel:
+            calls += 1
+            if tel.get("repaired") or int(tel.get("attempts") or 1) > 1 or out.get("repaired"):
+                errors += 1
+                if node.get("status") == "SUCCEEDED":
+                    recovered += 1
+        elif node.get("status") == "FAILED" and (node.get("error_type") or "") == (
+            "SchemaValidationError"
+        ):
+            calls += 1
+            errors += 1
+    return {
+        "llm_clean_calls": calls,
+        "llm_self_errors": errors,
+        "llm_self_recovered": recovered,
+    }
 
 
 def _node_tokens(result: Any, node_id: str) -> int:
@@ -571,6 +618,7 @@ async def run_case(
         "nodes": len(result.nodes),
         "schema_repair_total": schema_total,
         "schema_repair_ok": schema_ok,
+        **_llm_self_telemetry(result, item),
         "hallucination_repair_total": hallucination_total,
         "hallucination_repair_ok": hallucination_ok,
         "fast_fail_total": fast_fail_total,
@@ -739,6 +787,11 @@ def aggregate(
         "non_retryable_fast_fail_rate": ratio(fast_fail_ok, fast_fail_total),
         "non_retryable_fast_fail_cases": fast_fail_total,
         "total_tokens": sum(row["tokens"] for row in results),
+        "llm_health": {
+            "clean_calls": sum(row.get("llm_clean_calls", 0) for row in results),
+            "self_errors": sum(row.get("llm_self_errors", 0) for row in results),
+            "self_recovered": sum(row.get("llm_self_recovered", 0) for row in results),
+        },
         "node_duration_ms": {
             "p50": percentile(node_durations, 50),
             "p95": percentile(node_durations, 95),
@@ -931,6 +984,48 @@ def render_report(summary: Dict[str, Any]) -> str:
                 f"{', '.join(row['expected_branches']) or '-'} | "
                 f"{', '.join(row['executed_branches']) or '-'} |"
             )
+    multi = summary.get("multi_round")
+    if multi:
+        lines.append("")
+        lines.append(f"## 4.5 多轮稳定性（{multi['rounds']} 轮重复批次）")
+        lines.append("")
+        lines.append(
+            f"- 逐轮端到端通过率：" + ", ".join(f"{r * 100:.2f}%" for r in multi["round_pass_rates"])
+            + f"；均值 ± σ = **{multi['pass_rate_mean'] * 100:.2f}% ± "
+            f"{multi['pass_rate_stdev'] * 100:.2f} pp**；最低单轮 {multi['min_round_pass_rate'] * 100:.2f}%"
+        )
+        lines.append(
+            f"- 用例稳定性（k-of-{multi['rounds']}）：**{multi['cases_stable_pass']} 例全轮通过 / "
+            f"{multi['cases_flaky']} 例不稳定 / {multi['cases_always_fail']} 例全轮失败**"
+        )
+        if multi["flaky_case_ids"]:
+            lines.append(f"- 不稳定用例：{', '.join(multi['flaky_case_ids'])}")
+        health = multi["llm_health_pooled"]
+        if multi["self_error_rate"] is not None:
+            lines.append(
+                f"- LLM **自发错误率**（未注入故障的节点上首轮输出即不合契约，含修复预算耗尽的硬失败）："
+                f"**{multi['self_error_rate'] * 100:.2f}%**（{health['self_errors']}/{health['clean_calls']}）"
+            )
+            if multi["self_repair_recovery_rate"] is not None:
+                lines.append(
+                    f"- 自发错误**修复恢复率**（回灌错误后该节点仍跑通）："
+                    f"**{multi['self_repair_recovery_rate'] * 100:.2f}%**"
+                    f"（{health['self_recovered']}/{health['self_errors']}）"
+                )
+        cost = multi.get("cost_usd_estimate")
+        lines.append(
+            f"- 全部轮次 Token 合计：{multi['total_tokens_all_rounds']}"
+            + (
+                f"；按 ${multi['price_usd_per_1m_tokens']}/1M tokens 混合计价估算 ≈ **${cost}**"
+                if cost
+                else "（未设置 --price-per-1m-tokens，不估算成本）"
+            )
+        )
+        lines.append(
+            "- 口径：主报告表格与失败明细属于**最后一轮**；逐轮差异只在这里以 k-of-N 稳定性呈现，"
+            "自发错误统计跨全部轮次合并（注入故障的节点已剔除，不与脚本化故障混算）。"
+        )
+
     lines.append("")
     lines.append("## 5. 指标口径说明")
     lines.append("")
@@ -994,6 +1089,60 @@ def stratified_sample(cases: List[Dict[str, Any]], per_scenario: int) -> List[Di
     return picked
 
 
+def multi_round_stats(
+    rounds: List[Dict[str, Any]],
+    case_rows: List[List[Dict[str, Any]]],
+    price_per_1m: float,
+) -> Dict[str, Any]:
+    """k-of-N stability across repeated real-model batches, pooled self-error
+    telemetry and a blended cost estimate. Detailed failure lists belong to
+    the LAST round only (that summary is the report body); earlier rounds are
+    folded into per-case pass tallies, so flakiness stays visible without
+    pretending the rounds are byte-identical.
+    """
+    repeats = len(rounds)
+    rates = [row["end_to_end_pass_rate"] for row in rounds]
+    tally: Dict[str, int] = {}
+    for rows in case_rows:
+        for row in rows:
+            tally[row["case_id"]] = tally.get(row["case_id"], 0) + int(row["passed"])
+    stable = [c for c, k in tally.items() if k == repeats]
+    never = [c for c, k in tally.items() if k == 0]
+    flaky = sorted(set(tally) - set(stable) - set(never))
+    health = {
+        key: sum(row["llm_health"][key] for row in rounds)
+        for key in ("clean_calls", "self_errors", "self_recovered")
+    }
+    tokens_all = sum(row["total_tokens"] for row in rounds)
+    return {
+        "rounds": repeats,
+        "round_pass_rates": [round(r, 4) for r in rates],
+        "pass_rate_mean": round(statistics.fmean(rates), 4),
+        "pass_rate_stdev": round(statistics.pstdev(rates), 4),
+        "min_round_pass_rate": round(min(rates), 4),
+        "cases_stable_pass": len(stable),
+        "cases_flaky": len(flaky),
+        "cases_always_fail": len(never),
+        "flaky_case_ids": flaky,
+        "llm_health_pooled": health,
+        "self_error_rate": (
+            round(health["self_errors"] / health["clean_calls"], 4)
+            if health["clean_calls"]
+            else None
+        ),
+        "self_repair_recovery_rate": (
+            round(health["self_recovered"] / health["self_errors"], 4)
+            if health["self_errors"]
+            else None
+        ),
+        "total_tokens_all_rounds": tokens_all,
+        "price_usd_per_1m_tokens": price_per_1m,
+        "cost_usd_estimate": (
+            round(tokens_all / 1_000_000 * price_per_1m, 4) if price_per_1m else None
+        ),
+    }
+
+
 async def amain(args: argparse.Namespace) -> int:
     cases = load_cases(Path(args.cases))
     if args.scenario:
@@ -1023,18 +1172,40 @@ async def amain(args: argparse.Namespace) -> int:
         file=sys.stderr if args.json else sys.stdout,
     )
     started = time.perf_counter()
-    results, engine = await run_benchmark(cases, provider_kind, real_llm=args.real_llm)
+    repeats = max(1, args.real_llm_repeats) if args.real_llm else 1
+    rounds: List[Dict[str, Any]] = []
+    case_rows: List[List[Dict[str, Any]]] = []
+    provider_name = provider_kind
+    for round_index in range(repeats):
+        if repeats > 1:
+            print(
+                f"[benchmark] round {round_index + 1}/{repeats}",
+                file=sys.stderr if args.json else sys.stdout,
+            )
+        results, engine = await run_benchmark(cases, provider_kind, real_llm=args.real_llm)
+        provider_name = getattr(engine.provider, "name", provider_kind)
+        rounds.append(aggregate(results, cases, provider_name))
+        case_rows.append(
+            [{"case_id": row["case_id"], "passed": bool(row["passed"])} for row in results]
+        )
     elapsed = time.perf_counter() - started
 
-    provider_name = getattr(engine.provider, "name", provider_kind)
-    summary = aggregate(results, cases, provider_name)
+    summary = rounds[-1]
     summary["mode"] = "real-llm-stratified" if args.real_llm else "offline"
     summary["wall_clock_s"] = round(elapsed, 3)
     summary["case_file"] = _repo_relative(args.cases)
     summary["sampling"] = sampling
+    if repeats > 1:
+        summary["mode"] = f"real-llm-stratified-{repeats}x"
+        summary["multi_round"] = multi_round_stats(rounds, case_rows, args.price_per_1m_tokens)
 
     report_path = Path(args.report)
     summary_path = Path(args.summary)
+    if args.real_llm and report_path == REPORT_MD and summary_path == SUMMARY_JSON:
+        # the real-model batch must not clobber the offline report artefacts
+        suffix = "_multi" if repeats > 1 else ""
+        report_path = REPORT_MD.with_name(f"benchmark_report_real_llm{suffix}.md")
+        summary_path = SUMMARY_JSON.with_name(f"benchmark_summary_real_llm{suffix}.json")
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(render_report(summary), encoding="utf-8")
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1064,9 +1235,11 @@ async def amain(args: argparse.Namespace) -> int:
     if enforce_band and not (HARD_BOUNDARY_BAND[0] <= band <= HARD_BOUNDARY_BAND[1]):
         problems.append(f"hard boundary ratio {band:.4f} outside {HARD_BOUNDARY_BAND}")
     if args.real_llm:
+        multi = summary.get("multi_round")
+        tokens_all = multi["total_tokens_all_rounds"] if multi else summary["total_tokens"]
         # a real-model batch that produced no token at all means the provider
         # integration is broken, whatever the pass rate happens to be
-        if summary["total_tokens"] <= 0:
+        if tokens_all <= 0:
             problems.append("the real provider produced no tokens - the integration is broken")
         provider_errors = [
             row["case_id"]
@@ -1075,6 +1248,11 @@ async def amain(args: argparse.Namespace) -> int:
         ]
         if provider_errors:
             problems.append(f"real provider errors in {len(provider_errors)} case(s): {provider_errors}")
+        if multi and multi["min_round_pass_rate"] < min_pass_rate:
+            problems.append(
+                f"a repeat round fell below the floor: round pass rates "
+                f"{multi['round_pass_rates']} < {min_pass_rate}"
+            )
     if problems:
         print("[benchmark] FAILED: " + "; ".join(problems), file=info)
         return 2
@@ -1106,6 +1284,20 @@ def main() -> int:
         "fails when the provider produced no tokens or raised LLMProviderError.",
     )
     parser.add_argument("--min-pass-rate", type=float, default=0.95)
+    parser.add_argument(
+        "--real-llm-repeats",
+        type=int,
+        default=1,
+        help="run the stratified real-model batch N times to measure per-case "
+        "k-of-N stability and pooled self-generated error/recovery rates; "
+        "requires --real-llm",
+    )
+    parser.add_argument(
+        "--price-per-1m-tokens",
+        type=float,
+        default=0.0,
+        help="blended USD price per 1M tokens for the cost estimate (0 = no estimate)",
+    )
     parser.add_argument("--json", action="store_true", help="print the summary as JSON only")
     args = parser.parse_args()
     return asyncio.run(amain(args))
