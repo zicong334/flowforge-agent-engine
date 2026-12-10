@@ -1,0 +1,433 @@
+{
+  "provider": "openai-compatible",
+  "total": 30,
+  "passed": 29,
+  "failed": 1,
+  "end_to_end_pass_rate": 0.9667,
+  "system_success_rate": 0.6667,
+  "routing_accuracy": 1.0,
+  "routing_cases": 6,
+  "retry_recovery_rate": 1.0,
+  "retry_cases": 2,
+  "retry_exhaustion_detection_rate": 1.0,
+  "retry_exhaustion_cases": 2,
+  "rollback_success_rate": 1.0,
+  "rollback_cases": 7,
+  "compensation_failure_accuracy": 1.0,
+  "compensation_failure_cases": 1,
+  "approval_interception_rate": 1.0,
+  "approval_cases": 5,
+  "idempotency_dedupe_rate": 1.0,
+  "idempotency_cases": 2,
+  "schema_self_heal_rate": 1.0,
+  "schema_self_heal_cases": 3,
+  "hallucination_repair_rate": 1.0,
+  "hallucination_repair_cases": 1,
+  "non_retryable_fast_fail_rate": 1.0,
+  "non_retryable_fast_fail_cases": 6,
+  "total_tokens": 32290,
+  "llm_health": {
+    "clean_calls": 51,
+    "self_errors": 1,
+    "self_recovered": 1
+  },
+  "node_duration_ms": {
+    "p50": 4.282,
+    "p95": 4447.962,
+    "mean": 1147.635,
+    "samples": 124
+  },
+  "case_duration_ms": {
+    "p50": 3659.618,
+    "p95": 10859.972
+  },
+  "case_taxonomy": {
+    "total": 30,
+    "edge_case": 16,
+    "hard_boundary": 6,
+    "fault_injection": 15,
+    "hard_boundary_ratio": 0.2,
+    "fault_injection_ratio": 0.5,
+    "edge_case_ratio": 0.5333,
+    "hard_boundary_band": [
+      0.2,
+      0.25
+    ]
+  },
+  "scenario_stats": {
+    "approval_idempotency": {
+      "total": 5,
+      "passed": 5,
+      "succeeded": 4,
+      "pass_rate": 1.0,
+      "p95_ms": 2844.542
+    },
+    "conditional_routing": {
+      "total": 5,
+      "passed": 5,
+      "succeeded": 5,
+      "pass_rate": 1.0,
+      "p95_ms": 6990.513
+    },
+    "dag_parallel_critic": {
+      "total": 5,
+      "passed": 4,
+      "succeeded": 5,
+      "pass_rate": 0.8,
+      "p95_ms": 11075.807
+    },
+    "llm_schema_healing": {
+      "total": 5,
+      "passed": 5,
+      "succeeded": 4,
+      "pass_rate": 1.0,
+      "p95_ms": 6802.343
+    },
+    "saga_compensation": {
+      "total": 5,
+      "passed": 5,
+      "succeeded": 0,
+      "pass_rate": 1.0,
+      "p95_ms": 4448.906
+    },
+    "transient_fault": {
+      "total": 5,
+      "passed": 5,
+      "succeeded": 2,
+      "pass_rate": 1.0,
+      "p95_ms": 2186.444
+    }
+  },
+  "critic_verdicts": [
+    {
+      "case_id": "S2-001",
+      "node_id": "review",
+      "approved": false,
+      "score": 0.35,
+      "risks": [
+        "No upstream output was provided (inputs is empty), so the change from node 'review' cannot be verified",
+        "Absence of evidence for tests, diffs, or review findings means regressions or policy violations could pass undetected",
+        "Approving on empty input would set a precedent of unverified changes propagating through the workflow",
+        "Unknown scope and blast radius of the change make risk assessment unreliable"
+      ],
+      "expected_branches": [
+        "branch_b"
+      ],
+      "executed_branches": [
+        "branch_b"
+      ]
+    },
+    {
+      "case_id": "S2-005",
+      "node_id": "review",
+      "approved": false,
+      "score": 0.35,
+      "risks": [
+        "No upstream output from node 'review' was provided, so the change cannot be verified against review criteria.",
+        "Target environment is 'staging'; promotion decisions based on staging-only evidence may not reflect production behavior.",
+        "Absence of explicit test/validation results leaves regression and configuration-drift risk unassessed."
+      ],
+      "expected_branches": [
+        "branch_a"
+      ],
+      "executed_branches": [
+        "branch_a"
+      ]
+    },
+    {
+      "case_id": "S2-009",
+      "node_id": "review",
+      "approved": false,
+      "score": 0.2,
+      "risks": [
+        "No upstream review output was provided",
+        "Cannot verify whether the change satisfies us region requirements",
+        "Approval would be based on missing evidence"
+      ],
+      "expected_branches": [
+        "branch_b"
+      ],
+      "executed_branches": [
+        "branch_b"
+      ]
+    },
+    {
+      "case_id": "S2-013",
+      "node_id": "review",
+      "approved": false,
+      "score": 0.35,
+      "risks": [
+        "Upstream output of node 'review' was not supplied (inputs empty), so the change cannot be verified against any artifact.",
+        "No diff, test results, or acceptance criteria are available to assess correctness or regression risk.",
+        "Approving on absent evidence would let an unvalidated change propagate to downstream nodes in s2_route_13.",
+        "Potential silent failure: an empty payload may indicate a serialization or wiring error in the review node rather than a genuinely empty review."
+      ],
+      "expected_branches": [
+        "branch_b"
+      ],
+      "executed_branches": [
+        "branch_b"
+      ]
+    },
+    {
+      "case_id": "S2-017",
+      "node_id": "review",
+      "approved": false,
+      "score": 0.2,
+      "risks": [
+        "No upstream output was supplied (inputs are empty), so the change from node 'review' cannot be verified",
+        "Approving without inspectable evidence risks propagating unvalidated changes downstream",
+        "Missing payload may indicate an upstream node failure or a wiring/serialization issue in workflow s2_multi_17",
+        "Cannot assess correctness, schema conformance, or side effects of the proposed change"
+      ],
+      "expected_branches": [
+        "branch_low"
+      ],
+      "executed_branches": [
+        "branch_low"
+      ]
+    },
+    {
+      "case_id": "S1-016",
+      "node_id": "review",
+      "approved": true,
+      "score": 0.62,
+      "risks": [
+        "Target env is prod: any regression has direct customer impact and requires a tested rollback path",
+        "Upstream review artifacts (diff scope, test/CI results, approver identity) are not included in the supplied context, so completeness cannot be independently verified",
+        "No explicit blast-radius or canary/gradual-rollout signal present; a full prod cutover could amplify failures",
+        "Observability and alert thresholds for the changed path are not confirmed in this review"
+      ],
+      "expected_branches": [
+        "release"
+      ],
+      "executed_branches": [
+        "release"
+      ]
+    }
+  ],
+  "failures": [
+    {
+      "case_id": "S1-006",
+      "scenario": "dag_parallel_critic",
+      "title": "扇出 3 路 + 跨 worker 取参 #6",
+      "hard_boundary": false,
+      "fault_injection": false,
+      "status": "SUCCEEDED",
+      "failures": [
+        "node rollout action result['version'] expected 'v3', got 'v2'"
+      ],
+      "root_cause": "下游动作参数取自真实 Worker 输出的 params，真实模型给出的参数结构与离线确定性 mock 不同，模板取值因此落空"
+    }
+  ],
+  "boundary_cases": [
+    {
+      "case_id": "S5-009",
+      "scenario": "approval_idempotency",
+      "kind": "hard boundary",
+      "expected_run_status": "WAITING_APPROVAL",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "WAITING_APPROVAL",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-001",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-004",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-007",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-010",
+      "scenario": "llm_schema_healing",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S6-013",
+      "scenario": "llm_schema_healing",
+      "kind": "hard boundary",
+      "expected_run_status": "FAILED",
+      "actual_run_status": "FAILED",
+      "phase1_status": "FAILED",
+      "expectation_met": true,
+      "compensations": 0,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-001",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-005",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-009",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 3,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-013",
+      "scenario": "saga_compensation",
+      "kind": "fault injection",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S4-017",
+      "scenario": "saga_compensation",
+      "kind": "hard boundary",
+      "expected_run_status": "COMPENSATION_FAILED",
+      "actual_run_status": "COMPENSATION_FAILED",
+      "phase1_status": "COMPENSATION_FAILED",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 1
+    },
+    {
+      "case_id": "S3-001",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 3,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-005",
+      "scenario": "transient_fault",
+      "kind": "fault injection",
+      "expected_run_status": "SUCCEEDED",
+      "actual_run_status": "SUCCEEDED",
+      "phase1_status": "SUCCEEDED",
+      "expectation_met": true,
+      "compensations": 3,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-009",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-013",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 1,
+      "interventions": 0
+    },
+    {
+      "case_id": "S3-017",
+      "scenario": "transient_fault",
+      "kind": "hard boundary",
+      "expected_run_status": "ROLLED_BACK",
+      "actual_run_status": "ROLLED_BACK",
+      "phase1_status": "ROLLED_BACK",
+      "expectation_met": true,
+      "compensations": 2,
+      "interventions": 0
+    }
+  ],
+  "generated_at": "2026-12-10T15:45:31",
+  "mode": "real-llm-stratified-3x",
+  "wall_clock_s": 390.143,
+  "case_file": "data/eval/workflow_cases.jsonl",
+  "sampling": "跨 6 个场景分层确定性抽样，每场景 5 条，共 30 条",
+  "multi_round": {
+    "rounds": 3,
+    "round_pass_rates": [
+      0.9333,
+      0.9667,
+      0.9667
+    ],
+    "pass_rate_mean": 0.9556,
+    "pass_rate_stdev": 0.0157,
+    "min_round_pass_rate": 0.9333,
+    "cases_stable_pass": 28,
+    "cases_flaky": 1,
+    "cases_always_fail": 1,
+    "flaky_case_ids": [
+      "S1-021"
+    ],
+    "llm_health_pooled": {
+      "clean_calls": 153,
+      "self_errors": 2,
+      "self_recovered": 2
+    },
+    "self_error_rate": 0.0131,
+    "self_repair_recovery_rate": 1.0,
+    "total_tokens_all_rounds": 93525,
+    "price_usd_per_1m_tokens": 0.2,
+    "cost_usd_estimate": 0.0187
+  }
+}
