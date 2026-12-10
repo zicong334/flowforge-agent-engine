@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 import uuid
@@ -25,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from actions.faults import FaultInjector
 from actions.registry import ActionRegistry
 from engine.dag import Dag, build_dag, validate_workflow
+from engine.budget import clip_for_budget
 from engine.dsl import Node, NodeType, Workflow, load_workflow
 from engine.events import EventHub
 from engine.errors import (
@@ -128,6 +130,9 @@ class WorkflowRunner:
         #: every persisted state change reaches this hub via Store.publish
         self.events = EventHub()
         store.events = self.events
+        #: character budget for everything handed toward the LLM layer
+        #: (prompt payload + provider context); 0 disables the clipper.
+        self.ctx_budget_chars = int(os.getenv("FLOWFORGE_CTX_BUDGET_CHARS", "6000"))
         self._run_locks: Dict[str, asyncio.Lock] = {}
 
     def _run_lock(self, run_id: str) -> asyncio.Lock:
@@ -586,6 +591,21 @@ class WorkflowRunner:
         )
 
     # ----------------------------------------------------------------- LLM nodes
+    def _budgeted(
+        self, context: Dict[str, Any], node_id: str, key: str, value: Any
+    ) -> Any:
+        """Clip a context payload toward the budget; log the clip as an event."""
+        clipped, was_clipped = clip_for_budget(value, self.ctx_budget_chars)
+        if was_clipped:
+            self._timeline(
+                context,
+                "context.clipped",
+                node_id,
+                f"prompt payload {key!r} exceeded the "
+                f"{self.ctx_budget_chars}-char context budget and was clipped",
+            )
+        return clipped
+
     async def _run_planner(
         self, run_id: str, workflow: Workflow, node: Node, context: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -596,7 +616,7 @@ class WorkflowRunner:
             "goal": node.config.prompt or workflow.name or workflow.id,
             "plan_steps": _cfg(node, "plan_steps", []) or [],
             "risk_level": _cfg(node, "risk_level", "low"),
-            "inputs": context.get("inputs", {}),
+            "inputs": self._budgeted(context, node.id, "inputs", context.get("inputs", {})),
             "workflow": workflow.id,
         }
         result = await self.provider.complete(
@@ -617,7 +637,9 @@ class WorkflowRunner:
             "injector": context.get("__injector__"),
             "target_action": target,
             "allowed_actions": allowed,
-            "params": self._resolve_params(node, context, workflow),
+            "params": self._budgeted(
+                context, node.id, "params", self._resolve_params(node, context, workflow)
+            ),
             "preconditions": _cfg(node, "preconditions", []) or [],
         }
         result = await self.provider.complete(
@@ -717,8 +739,10 @@ class WorkflowRunner:
             "risks": _cfg(node, "risks", None),
             "reasoning": _cfg(node, "reasoning", None),
             "required_followups": _cfg(node, "required_followups", None),
-            "inputs": context.get("inputs", {}),
-            "upstream": context.get("nodes", {}),
+            "inputs": self._budgeted(context, node.id, "inputs", context.get("inputs", {})),
+            "upstream": self._budgeted(
+                context, node.id, "upstream", context.get("nodes", {})
+            ),
         }
         result = await self.provider.complete(
             prompt, role="critic", schema="critic_review", context=llm_context
@@ -937,7 +961,11 @@ class WorkflowRunner:
     ) -> str:
         if node.config.prompt:
             return str(node.config.prompt)
-        inputs = json.dumps(context.get("inputs", {}), ensure_ascii=False, default=str)
+        inputs = json.dumps(
+            self._budgeted(context, node.id, "inputs", context.get("inputs", {})),
+            ensure_ascii=False,
+            default=str,
+        )
         if role == "worker":
             allowed = ", ".join(self.registry.invokable_names())
             target = node.config.target_action or node.config.action or ""
@@ -957,7 +985,9 @@ class WorkflowRunner:
                     f"Optional keys: {optional}. "
                 )
             expected = json.dumps(
-                self._resolve_params(node, context, workflow),
+                self._budgeted(
+                    context, node.id, "params", self._resolve_params(node, context, workflow)
+                ),
                 ensure_ascii=False,
                 default=str,
             )
