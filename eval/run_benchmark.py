@@ -629,7 +629,9 @@ async def run_case(
 async def run_benchmark(
     cases: List[Dict[str, Any]], provider_kind: str, *, real_llm: bool = False
 ) -> Tuple[List[Dict[str, Any]], Any]:
-    workdir = Path(tempfile.mkdtemp(prefix="flowforge-bench-", dir=str(ROOT / ".tmp")))
+    tmp_root = ROOT / ".tmp"
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    workdir = Path(tempfile.mkdtemp(prefix="flowforge-bench-", dir=str(tmp_root)))
     engine = build_engine(workdir, provider_kind=provider_kind)
     results: List[Dict[str, Any]] = []
     for item in cases:
