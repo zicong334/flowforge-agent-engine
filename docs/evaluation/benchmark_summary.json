@@ -27,14 +27,14 @@
   "non_retryable_fast_fail_cases": 26,
   "total_tokens": 40432,
   "node_duration_ms": {
-    "p50": 4.178,
-    "p95": 19.75,
-    "mean": 13.372,
+    "p50": 5.569,
+    "p95": 18.418,
+    "mean": 12.227,
     "samples": 504
   },
   "case_duration_ms": {
-    "p50": 32.84,
-    "p95": 293.517
+    "p50": 32.563,
+    "p95": 188.982
   },
   "case_taxonomy": {
     "total": 121,
@@ -55,42 +55,42 @@
       "passed": 25,
       "succeeded": 25,
       "pass_rate": 1.0,
-      "p95_ms": 364.35
+      "p95_ms": 202.603
     },
     "conditional_routing": {
       "total": 20,
       "passed": 20,
       "succeeded": 20,
       "pass_rate": 1.0,
-      "p95_ms": 310.9
+      "p95_ms": 358.713
     },
     "transient_fault": {
       "total": 20,
       "passed": 20,
       "succeeded": 8,
       "pass_rate": 1.0,
-      "p95_ms": 376.555
+      "p95_ms": 203.399
     },
     "saga_compensation": {
       "total": 20,
       "passed": 20,
       "succeeded": 0,
       "pass_rate": 1.0,
-      "p95_ms": 299.343
+      "p95_ms": 180.208
     },
     "approval_idempotency": {
       "total": 20,
       "passed": 20,
       "succeeded": 16,
       "pass_rate": 1.0,
-      "p95_ms": 293.517
+      "p95_ms": 207.808
     },
     "llm_schema_healing": {
       "total": 16,
       "passed": 16,
       "succeeded": 11,
       "pass_rate": 1.0,
-      "p95_ms": 51.057
+      "p95_ms": 61.717
     }
   },
   "critic_verdicts": [],
@@ -790,9 +790,9 @@
       "interventions": 0
     }
   ],
-  "generated_at": "2026-12-08T17:15:47",
+  "generated_at": "2026-12-10T14:53:27",
   "mode": "offline",
-  "wall_clock_s": 8.121,
+  "wall_clock_s": 7.283,
   "case_file": "data/eval/workflow_cases.jsonl",
   "sampling": ""
 }
