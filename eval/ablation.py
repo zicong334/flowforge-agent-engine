@@ -26,6 +26,7 @@ import argparse
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -41,6 +42,21 @@ from guards.idempotency import IdempotencyOutcome  # noqa: E402
 from eval.run_benchmark import run_case  # noqa: E402
 
 CASES_FILE = ROOT / "data" / "eval" / "workflow_cases.jsonl"
+
+
+def _git_rev() -> str:
+    """Commit SHA at generation time, to bind published numbers to a code version."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    except Exception:
+        return ""
 REPORT_PATH = ROOT / "docs" / "evaluation" / "ablation_report.md"
 SUMMARY_PATH = ROOT / "docs" / "evaluation" / "ablation_summary.json"
 
@@ -332,6 +348,7 @@ async def amain(args: argparse.Namespace) -> int:
 
     summary = {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "git_sha": _git_rev(),
         "case_file": str(CASES_FILE.relative_to(ROOT)),
         "cases": len(cases),
         "control": control,

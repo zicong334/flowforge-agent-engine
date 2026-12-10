@@ -54,6 +54,21 @@ def _display(path: str) -> str:
         return Path(path).name
 
 
+def _git_rev() -> str:
+    """Commit SHA at generation time, to bind published numbers to a code version."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
 def _failure_report(
     proc: subprocess.CompletedProcess,
     stdout_chars: int = 4000,
@@ -488,6 +503,7 @@ def main() -> int:
 
     summary = {
         "project": "FlowForge Agent Engine",
+        "git_sha": _git_rev(),
         "python": sys.version.split()[0],
         "executable": _display(sys.executable),
         "started_at": started_at,
