@@ -461,6 +461,7 @@ def main() -> int:
     gates = GATES[:1] if args.quick else GATES
     results: List[Dict[str, Any]] = []
     started = time.perf_counter()
+    started_at = time.strftime("%Y-%m-%dT%H:%M:%S")
 
     for name, func in gates:
         print(f"[acceptance] {name} ...", flush=True)
@@ -489,7 +490,7 @@ def main() -> int:
         "project": "FlowForge Agent Engine",
         "python": sys.version.split()[0],
         "executable": _display(sys.executable),
-        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "started_at": started_at,
         "duration_s": round(time.perf_counter() - started, 3),
         "gates": results,
         "passed": all(item["status"] == "passed" for item in results),

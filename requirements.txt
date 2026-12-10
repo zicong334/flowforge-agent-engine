@@ -1,8 +1,11 @@
-pydantic>=2.6,<3
-PyYAML>=6.0
-httpx>=0.27
-fastapi>=0.110
-uvicorn>=0.29
-anyio>=4.0
-pytest>=8.0
-pytest-asyncio>=0.23
+# Pinned to the exact interpreter set (.venv, Python 3.13) that produced the
+# committed benchmark / acceptance artefacts. Upgrade deliberately: bump a
+# version, then re-run `python acceptance.py` before committing the refresh.
+anyio==4.16.0
+fastapi==0.165.2
+httpx==0.29.0
+pydantic==2.14.4
+PyYAML==6.0.4
+uvicorn==0.56.0
+pytest==9.2.0
+pytest-asyncio==1.5.0

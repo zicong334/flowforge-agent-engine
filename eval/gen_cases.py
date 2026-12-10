@@ -3,8 +3,10 @@
     python -m eval.gen_cases            # regenerate data/eval/workflow_cases.jsonl
     python -m eval.gen_cases --check    # verify the committed file matches
 
-Every case is a distinct topology / condition / fault combination - the suite
-is intentionally *not* a clone of one template with renamed nodes.
+The suite spans 6 scenario families. Cases differ in conditions / faults /
+expectations; identical graph shapes reused across a family are deliberate
+behaviour variants, and the honest counts of distinct graph shapes and
+behaviour signatures are reported by ``summarise`` rather than claimed here.
 
 Case taxonomy
 --------------
@@ -985,6 +987,39 @@ def build_all():
     return cases
 
 
+def _graph_shape(workflow: dict) -> str:
+    """Structural signature of a workflow: node ids/types/deps plus edges.
+
+    Deliberately ignores labels (id/name/description/version) so the count
+    measures graph shapes, not cosmetic renaming.
+    """
+    nodes = sorted(
+        json.dumps(
+            [n.get("id"), n.get("type"), n.get("requires") or [], n.get("when")],
+            sort_keys=True,
+        )
+        for n in workflow.get("nodes", [])
+    )
+    edges = sorted(
+        json.dumps([e.get("from"), e.get("to"), e.get("when")], sort_keys=True)
+        for e in workflow.get("edges", [])
+    )
+    return json.dumps([nodes, edges], sort_keys=True)
+
+
+def _behavior_signature(item: dict) -> str:
+    """Full behavioural fingerprint: workflow body + inputs + faults + expect."""
+    workflow = {
+        key: value
+        for key, value in item["workflow"].items()
+        if key not in ("id", "name", "description", "version", "metadata")
+    }
+    return json.dumps(
+        [workflow, item.get("inputs"), item.get("faults"), item.get("expect")],
+        sort_keys=True,
+    )
+
+
 def summarise(cases):
     by_scenario = {}
     for item in cases:
@@ -1001,7 +1036,8 @@ def summarise(cases):
         "edge_ratio": round(edge / len(cases), 4) if cases else 0.0,
         "hard_boundary_ratio": round(hard / len(cases), 4) if cases else 0.0,
         "fault_injection_ratio": round(fault / len(cases), 4) if cases else 0.0,
-        "unique_topologies": len({json.dumps(item["workflow"], sort_keys=True) for item in cases}),
+        "distinct_graph_shapes": len({_graph_shape(item["workflow"]) for item in cases}),
+        "distinct_behaviors": len({_behavior_signature(item) for item in cases}),
     }
 
 

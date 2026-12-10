@@ -7,6 +7,20 @@ name = "flowforge-agent-engine"
 version = "0.1.0"
 description = "FlowForge Agent Engine: multi-agent DAG orchestration, reliable action execution, Saga compensation and human approval gates"
 requires-python = ">=3.10"
+dependencies = [
+    "anyio>=4.0",
+    "fastapi>=0.110",
+    "httpx>=0.27",
+    "pydantic>=2.6,<3",
+    "PyYAML>=6.0",
+    "uvicorn>=0.29",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+]
 
 [tool.setuptools]
 packages = ["engine", "llm", "actions", "guards", "api", "eval"]

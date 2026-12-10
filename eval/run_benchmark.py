@@ -1008,7 +1008,8 @@ async def amain(args: argparse.Namespace) -> int:
         if not (REAL_LLM_SAMPLE_BAND[0] <= len(cases) <= REAL_LLM_SAMPLE_BAND[1]):
             print(
                 f"[benchmark] FAILED: real LLM sample size {len(cases)} is outside "
-                f"{REAL_LLM_SAMPLE_BAND}"
+                f"{REAL_LLM_SAMPLE_BAND}",
+                file=sys.stderr,
             )
             return 2
     elif args.limit:
@@ -1017,7 +1018,10 @@ async def amain(args: argparse.Namespace) -> int:
     provider_kind = "real" if args.real_llm else "mock"
     min_pass_rate = args.real_llm_min_pass_rate if args.real_llm else args.min_pass_rate
     enforce_band = not args.real_llm
-    print(f"[benchmark] running {len(cases)} cases with provider={provider_kind}")
+    print(
+        f"[benchmark] running {len(cases)} cases with provider={provider_kind}",
+        file=sys.stderr if args.json else sys.stdout,
+    )
     started = time.perf_counter()
     results, engine = await run_benchmark(cases, provider_kind, real_llm=args.real_llm)
     elapsed = time.perf_counter() - started
@@ -1035,14 +1039,21 @@ async def amain(args: argparse.Namespace) -> int:
     report_path.write_text(render_report(summary), encoding="utf-8")
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    printable = {k: v for k, v in summary.items() if k != "failures"}
-    print(json.dumps(printable, ensure_ascii=False, indent=2))
-    if summary["failures"]:
-        print("[benchmark] failing cases:")
-        for row in summary["failures"]:
-            print(f"  - {row['case_id']} {row['status']}: {'; '.join(row['failures'])}")
-    print(f"[benchmark] report  -> {report_path}")
-    print(f"[benchmark] summary -> {summary_path}")
+    if args.json:
+        # machine readable: the full summary (failures included) on stdout,
+        # the informational lines on stderr so `--json | jq` stays parseable
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        info = sys.stderr
+    else:
+        printable = {k: v for k, v in summary.items() if k != "failures"}
+        print(json.dumps(printable, ensure_ascii=False, indent=2))
+        if summary["failures"]:
+            print("[benchmark] failing cases:")
+            for row in summary["failures"]:
+                print(f"  - {row['case_id']} {row['status']}: {'; '.join(row['failures'])}")
+        info = sys.stdout
+    print(f"[benchmark] report  -> {report_path}", file=info)
+    print(f"[benchmark] summary -> {summary_path}", file=info)
 
     band = summary["case_taxonomy"]["hard_boundary_ratio"]
     problems = []
@@ -1065,9 +1076,9 @@ async def amain(args: argparse.Namespace) -> int:
         if provider_errors:
             problems.append(f"real provider errors in {len(provider_errors)} case(s): {provider_errors}")
     if problems:
-        print("[benchmark] FAILED: " + "; ".join(problems))
+        print("[benchmark] FAILED: " + "; ".join(problems), file=info)
         return 2
-    print("[benchmark] OK")
+    print("[benchmark] OK", file=info)
     return 0
 
 
