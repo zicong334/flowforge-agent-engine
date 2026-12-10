@@ -13,16 +13,21 @@ POST /api/runs/{run_id}/approvals/{id}   approve or reject a gate
 POST /api/runs/{run_id}/resume           resume a paused / interrupted run
 GET  /api/benchmark                      the latest benchmark summary
 GET  /                                   the single page monitoring console
+
+Security: when FLOWFORGE_SERVICE_TOKEN is set, every POST under /api/ must
+carry the matching X-FlowForge-Token header (401 otherwise). With the
+variable unset the service runs in dev mode without auth.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -90,6 +95,35 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+SERVICE_TOKEN_ENV = "FLOWFORGE_SERVICE_TOKEN"
+
+
+def _required_token() -> Optional[str]:
+    """The service token to enforce, or None when auth is disabled (dev mode)."""
+    token = os.getenv(SERVICE_TOKEN_ENV, "").strip()
+    return token or None
+
+
+@app.middleware("http")
+async def service_token_guard(request: Request, call_next):
+    """All POST /api/* mutations require X-FlowForge-Token when a token is set.
+
+    Reads, the console UI and /health stay public: operators must be able to
+    watch a run even without credentials. Comparison is constant-time.
+    """
+    token = _required_token()
+    if (
+        token
+        and request.method == "POST"
+        and request.url.path.startswith("/api/")
+    ):
+        supplied = request.headers.get("x-flowforge-token", "")
+        if not hmac.compare_digest(supplied, token):
+            return JSONResponse(
+                {"detail": "invalid or missing service token"}, status_code=401
+            )
+    return await call_next(request)
+
 
 # --------------------------------------------------------------------- schemas
 class RunRequest(BaseModel):
@@ -156,6 +190,7 @@ def health() -> Dict[str, Any]:
     return {
         "status": "ok",
         "provider": provider,
+        "auth": "token" if _required_token() else "disabled",
         "data_dir": str(engine.data_dir),
         "tables": engine.store.table_names(),
         "actions": engine.registry.names(),
@@ -183,7 +218,8 @@ async def start_run(request: RunRequest) -> Dict[str, Any]:
         if request.workflow:
             workflow = load_workflow(request.workflow)
         elif request.workflow_yaml:
-            workflow = load_workflow(request.workflow_yaml)
+            # untrusted input: never probed against the server filesystem
+            workflow = load_workflow(request.workflow_yaml, allow_path=False)
         elif request.workflow_id:
             try:
                 workflow = engine.load_template(request.workflow_id)
@@ -200,7 +236,10 @@ async def start_run(request: RunRequest) -> Dict[str, Any]:
     except (ValueError, WorkflowValidationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    injector = FaultInjector.from_config(request.faults or [])
+    try:
+        injector = FaultInjector.from_config(request.faults or [])
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=f"invalid fault config: {exc}") from exc
     try:
         result = await engine.runner.start(workflow, request.inputs or {}, injector=injector)
     except DagValidationError as exc:

@@ -137,8 +137,13 @@ def parse_workflow_text(
     return workflow_from_dict(data)
 
 
-def load_workflow(source: Any) -> Workflow:
-    """Load a workflow from a mapping, a file path, or raw JSON/YAML text."""
+def load_workflow(source: Any, *, allow_path: bool = True) -> Workflow:
+    """Load a workflow from a mapping, a file path, or raw JSON/YAML text.
+
+    ``allow_path=False`` disables the filesystem probe entirely: untrusted
+    callers (the HTTP API) must never learn whether an arbitrary server-side
+    path exists through error messages or timing.
+    """
     if isinstance(source, Workflow):
         return source
     if isinstance(source, dict):
@@ -146,19 +151,22 @@ def load_workflow(source: Any) -> Workflow:
     if isinstance(source, (bytes, bytearray)):
         source = source.decode("utf-8")
     if isinstance(source, os.PathLike):
+        if not allow_path:
+            raise ValueError("workflow path sources are not accepted here")
         source = os.fspath(source)
     if not isinstance(source, str):
         raise TypeError(f"cannot load workflow from {type(source).__name__}")
 
-    try:
-        is_path = os.path.exists(source)
-    except (OSError, ValueError):  # pragma: no cover - long / invalid paths
-        is_path = False
-    if is_path and os.path.isfile(source):
-        suffix = os.path.splitext(source)[1].lower()
-        fmt = {".json": "json", ".yaml": "yaml", ".yml": "yaml"}.get(suffix)
-        with open(source, "r", encoding="utf-8") as handle:
-            return parse_workflow_text(handle.read(), source=source, fmt=fmt)
+    if allow_path:
+        try:
+            is_path = os.path.exists(source)
+        except (OSError, ValueError):  # pragma: no cover - long / invalid paths
+            is_path = False
+        if is_path and os.path.isfile(source):
+            suffix = os.path.splitext(source)[1].lower()
+            fmt = {".json": "json", ".yaml": "yaml", ".yml": "yaml"}.get(suffix)
+            with open(source, "r", encoding="utf-8") as handle:
+                return parse_workflow_text(handle.read(), source=source, fmt=fmt)
     return parse_workflow_text(source)
 
 
