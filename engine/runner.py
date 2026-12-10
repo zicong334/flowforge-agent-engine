@@ -133,6 +133,10 @@ class WorkflowRunner:
         #: character budget for everything handed toward the LLM layer
         #: (prompt payload + provider context); 0 disables the clipper.
         self.ctx_budget_chars = int(os.getenv("FLOWFORGE_CTX_BUDGET_CHARS", "6000"))
+        #: seam for the negative-control ablation (eval/ablation.py): when
+        #: False, _drive re-executes already-settled nodes on resume, exposing
+        #: what the ledger and client-token dedup would otherwise absorb.
+        self.replay_protection = True
         self._run_locks: Dict[str, asyncio.Lock] = {}
 
     def _run_lock(self, run_id: str) -> asyncio.Lock:
@@ -241,11 +245,15 @@ class WorkflowRunner:
         resume: bool = False,
     ) -> RunResult:
         node_states = {row["node_id"]: row for row in self.store.get_nodes(run_id)}
+        settled = (
+            (NodeStatus.SUCCEEDED.value, NodeStatus.SKIPPED.value)
+            if self.replay_protection
+            else ()
+        )
         pending = [
             node.id
             for node in workflow.nodes
-            if node_states.get(node.id, {}).get("status")
-            not in (NodeStatus.SUCCEEDED.value, NodeStatus.SKIPPED.value)
+            if node_states.get(node.id, {}).get("status") not in settled
         ]
         breakers: Dict[str, CircuitBreaker] = {}
         failure: Optional[NodeOutcome] = None
@@ -517,37 +525,7 @@ class WorkflowRunner:
                         duration_ms=duration,
                     )
             elif node.type is NodeType.APPROVAL_GATE:
-                approval = self.approvals.request(
-                    run_id=run_id,
-                    node_id=node.id,
-                    action_name=node.config.action,
-                    payload={
-                        "reason": node.description or "human gate",
-                        "params": node.config.params,
-                    },
-                )
-                context.setdefault("approvals", {})[node.id] = approval.approval_id
-                duration = (time.perf_counter() - started) * 1000.0
-                self.store.upsert_node(
-                    run_id,
-                    node.id,
-                    node.type.value,
-                    status=NodeStatus.WAITING_APPROVAL,
-                    finished_at=utcnow(),
-                    duration_ms=duration,
-                    output_json=json.dumps({"approval_id": approval.approval_id}),
-                )
-                self._timeline(
-                    context, "approval.requested", node.id, f"approval {approval.approval_id} requested"
-                )
-                return NodeOutcome(
-                    node_id=node.id,
-                    node_type=node.type.value,
-                    status=NodeStatus.WAITING_APPROVAL,
-                    output={"approval_id": approval.approval_id},
-                    paused=True,
-                    duration_ms=duration,
-                )
+                return self._run_approval_gate(run_id, node, context, started)
         except Exception as exc:  # noqa: BLE001 - every node failure is captured
             duration = (time.perf_counter() - started) * 1000.0
             self.store.upsert_node(
@@ -591,6 +569,46 @@ class WorkflowRunner:
         )
 
     # ----------------------------------------------------------------- LLM nodes
+    def _run_approval_gate(
+        self, run_id: str, node: Node, context: Dict[str, Any], started: float
+    ) -> NodeOutcome:
+        """Park the run on an explicit human gate.
+
+        Extracted so the negative-control ablation can stub the gate without
+        reaching into this method's internals.
+        """
+        approval = self.approvals.request(
+            run_id=run_id,
+            node_id=node.id,
+            action_name=node.config.action,
+            payload={
+                "reason": node.description or "human gate",
+                "params": node.config.params,
+            },
+        )
+        context.setdefault("approvals", {})[node.id] = approval.approval_id
+        duration = (time.perf_counter() - started) * 1000.0
+        self.store.upsert_node(
+            run_id,
+            node.id,
+            node.type.value,
+            status=NodeStatus.WAITING_APPROVAL,
+            finished_at=utcnow(),
+            duration_ms=duration,
+            output_json=json.dumps({"approval_id": approval.approval_id}),
+        )
+        self._timeline(
+            context, "approval.requested", node.id, f"approval {approval.approval_id} requested"
+        )
+        return NodeOutcome(
+            node_id=node.id,
+            node_type=node.type.value,
+            status=NodeStatus.WAITING_APPROVAL,
+            output={"approval_id": approval.approval_id},
+            paused=True,
+            duration_ms=duration,
+        )
+
     def _budgeted(
         self, context: Dict[str, Any], node_id: str, key: str, value: Any
     ) -> Any:
