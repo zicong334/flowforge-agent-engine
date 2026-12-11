@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2314425e'/%3E%3Cpath d='M9 9h14v4H13v3h8v4h-8v6H9z' fill='%234cc2ff'/%3E%3C/svg%3E" />
 <title>FlowForge 控制台 / Agent Engine Console</title>
 <style>
   :root {
@@ -146,6 +147,7 @@
     transition: width .35s ease;
   }
   .progress .fill.fail { background: linear-gradient(90deg, #8a3550, var(--danger)); }
+  .progress .fill.warn { background: linear-gradient(90deg, #b87a14, var(--warn)); }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; padding-top: 8px; font-size: 11px; color: var(--muted); }
   .legend i { width: 8px; height: 8px; border-radius: 3px; display: inline-block; margin-right: 5px; }
 
@@ -179,6 +181,7 @@
   }
   .pill.SUCCEEDED, .pill.COMPENSATED { color: var(--ok); border-color: #24503a; background: #0d1f16; }
   .pill.FAILED, .pill.COMPENSATION_FAILED { color: var(--danger); border-color: #632a2a; background: #241114; }
+  .pill.ROLLED_BACK { color: var(--warn); border-color: #6a4d18; background: #221a0d; }
   .pill.WAITING_APPROVAL, .pill.RETRYING { color: var(--warn); border-color: #6a4d18; background: #221a0d; }
   .pill.RUNNING { color: var(--accent); border-color: #1d5f80; background: #0d202e; }
   .pill.PENDING { color: var(--muted); }
@@ -369,8 +372,10 @@
 var state = {
   templates: [], current: null, dsl: null, runId: null, detail: null, workerNode: null,
   timer: null, source: null, refreshPending: null, liveEvents: [], seenSeq: 0,
-  runsLoaded: false
+  runsLoaded: false, session: 0, tplSeq: 0, refreshing: false
 };
+var TERMINAL_STATUSES = ["SUCCEEDED", "FAILED", "ROLLED_BACK", "COMPENSATION_FAILED", "CANCELLED"];
+function isTerminalStatus(status) { return TERMINAL_STATUSES.indexOf(status) >= 0; }
 
 function $(id) { return document.getElementById(id); }
 function el(tag, cls, text) {
@@ -398,11 +403,36 @@ var FAULTS = [
   { id: "halluc", label: "幻觉动作名（拦截自愈）", kind: "hallucinated_action", target: null }
 ];
 
+function readableDetail(detail, status) {
+  if (!detail) { return "HTTP " + status; }
+  if (typeof detail === "string") { return detail; }
+  if (typeof detail === "object") {
+    if (detail.message) {
+      if (Array.isArray(detail.issues) && detail.issues.length) {
+        return detail.message + "：" + detail.issues.join("；");
+      }
+      return String(detail.message);
+    }
+    try { return JSON.stringify(detail); } catch (e) { return String(detail); }
+  }
+  return String(detail);
+}
+
 function api(path, options) {
   return fetch(path, options).then(function (res) {
-    return res.json().then(function (body) {
-      if (!res.ok) { throw new Error(body && body.detail ? JSON.stringify(body.detail) : String(res.status)); }
-      return body;
+    return res.text().then(function (text) {
+      var body = null;
+      if (text) {
+        try { body = JSON.parse(text); } catch (e) { body = null; }
+      }
+      if (!res.ok) {
+        var detail = body && body.detail !== undefined ? body.detail : (text || null);
+        var err = new Error(readableDetail(detail, res.status));
+        err.status = res.status;
+        err.detail = detail;
+        throw err;
+      }
+      return body !== null ? body : {};
     });
   });
 }
@@ -428,31 +458,71 @@ function loadHealth() {
   });
 }
 
-function loadTemplates() {
+function renderTplError(box, msg, keepSelection) {
+  clear(box);
+  box.appendChild(el("div", "empty", "模板加载失败：" + msg));
+  var retry = el("button", "ghost", "重试加载模板");
+  retry.style.marginTop = "6px";
+  retry.onclick = function () { loadTemplates(keepSelection); };
+  box.appendChild(retry);
+}
+
+function setActiveTplCard(templateId) {
+  var all = $("tplList").querySelectorAll(".tpl");
+  for (var i = 0; i < all.length; i++) {
+    all[i].classList.toggle("active", all[i].dataset.tplId === templateId);
+  }
+}
+
+function loadTemplates(keepSelection) {
+  var keepId = keepSelection && state.current ? state.current.id : null;
+  var prevId = state.current ? state.current.id : null;
   return api("/api/templates").then(function (data) {
-    state.templates = data.templates;
+    state.templates = data.templates || [];
     var box = $("tplList");
     clear(box);
-    state.templates.forEach(function (tpl, index) {
-      var card = el("div", "tpl" + (index === 0 ? " active" : ""));
+    if (!state.templates.length) {
+      box.appendChild(el("div", "empty", "暂无可用模板。"));
+      return;
+    }
+    var chosen = state.templates[0];
+    if (keepId) {
+      for (var k = 0; k < state.templates.length; k++) {
+        if (state.templates[k].id === keepId) { chosen = state.templates[k]; break; }
+      }
+    }
+    state.templates.forEach(function (tpl) {
+      var card = el("div", "tpl" + (tpl.id === chosen.id ? " active" : ""));
+      card.dataset.tplId = tpl.id;
       card.appendChild(el("b", null, tpl.name));
       card.appendChild(el("small", null, tpl.description + " · " + tpl.node_count + " 个节点"));
       card.onclick = function () {
-        var all = box.querySelectorAll(".tpl");
-        for (var i = 0; i < all.length; i++) { all[i].classList.remove("active"); }
-        card.classList.add("active");
-        state.current = tpl;
-        loadTemplateDsl(tpl.id);
+        if (state.current && state.current.id === tpl.id && state.dsl && state.dsl.id === tpl.id) { return; }
+        loadTemplateDsl(tpl, true);
       };
       box.appendChild(card);
     });
-    if (state.templates.length) { state.current = state.templates[0]; loadTemplateDsl(state.current.id); }
+    if (!keepSelection || !state.dsl || state.dsl.id !== chosen.id || prevId !== chosen.id) {
+      loadTemplateDsl(chosen, false);
+    } else {
+      state.current = chosen;
+      renderFaults();
+    }
+  }).catch(function (err) {
+    renderTplError($("tplList"), err && err.message ? err.message : "未知错误", keepSelection);
+    toast("模板加载失败：" + (err && err.message ? err.message : "未知错误"), true);
   });
 }
 
-function loadTemplateDsl(templateId) {
+function loadTemplateDsl(tplOrId, notifyOnError) {
+  var tpl = typeof tplOrId === "object" ? tplOrId : null;
+  var templateId = tpl ? tpl.id : tplOrId;
+  var mySeq = ++state.tplSeq;
   return api("/api/templates/" + templateId).then(function (data) {
+    if (mySeq !== state.tplSeq) { return null; }
+    if (tpl) { state.current = tpl; }
     state.dsl = data.template;
+    setActiveTplCard(state.dsl.id || templateId);
     var workerNode = null;
     state.dsl.nodes.forEach(function (node) { if (node.type === "worker_agent" && !workerNode) { workerNode = node.id; } });
     state.workerNode = workerNode;
@@ -463,10 +533,29 @@ function loadTemplateDsl(templateId) {
       if (emptyBox) { emptyBox.style.display = "none"; }
       $("runHint").textContent = "已选择模板：" + (state.dsl.name || state.dsl.id || templateId) + "。点击「运行工作流」触发。";
     }
+    return state.dsl;
+  }).catch(function (err) {
+    if (mySeq !== state.tplSeq) { return null; }
+    if (state.current) { setActiveTplCard(state.current.id); }
+    var msg = err && err.message ? err.message : "未知错误";
+    if (!state.dsl && !state.detail) {
+      var emptyBox = $("dagEmpty");
+      if (emptyBox) { emptyBox.style.display = "block"; emptyBox.textContent = "模板拓扑加载失败：" + msg; }
+      $("runHint").textContent = "模板加载失败：" + msg;
+    }
+    if (notifyOnError || !state.dsl) {
+      toast("模板详情加载失败：" + msg, true);
+    }
+    return null;
   });
 }
 
 function renderFaults() {
+  var checkedMap = {};
+  FAULTS.forEach(function (item) {
+    var existing = $("flt_" + item.id);
+    if (existing && existing.checked) { checkedMap[item.id] = true; }
+  });
   var box = $("faultBox");
   clear(box);
   FAULTS.forEach(function (item) {
@@ -474,6 +563,7 @@ function renderFaults() {
     var input = document.createElement("input");
     input.type = "checkbox";
     input.id = "flt_" + item.id;
+    input.checked = Boolean(checkedMap[item.id]);
     row.appendChild(input);
     row.appendChild(el("span", null, item.label));
     row.appendChild(el("small", null, item.kind));
@@ -521,11 +611,21 @@ function runWorkflow() {
   });
 }
 
+function teardownWatch() {
+  if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+  if (state.refreshPending) { clearTimeout(state.refreshPending); state.refreshPending = null; }
+  if (state.source) { state.source.close(); state.source = null; }
+}
+
 function startRun(runId) {
+  state.session = (state.session || 0) + 1;
+  teardownWatch();
   state.runId = runId;
+  state.detail = null;
   state.liveEvents = [];
   state.seenSeq = 0;
-  $("resumeBtn").disabled = false;
+  $("resumeBtn").disabled = true;
+  $("resumeBtn").title = "";
   renderRunsActive();
   renderFeed();
 }
@@ -534,11 +634,20 @@ function startRun(runId) {
 function attachStream() {
   if (state.source) { state.source.close(); state.source = null; }
   if (!state.runId || typeof EventSource === "undefined") { poll(); return; }
-  var src = new EventSource("/api/runs/" + state.runId + "/events");
+  var token = state.session;
+  var runId = state.runId;
+  var retryCount = 0;
+  var lastEventAt = Date.now();
+  var src = new EventSource("/api/runs/" + runId + "/events");
   state.source = src;
   $("streamPill").textContent = "streaming";
   $("streamPill").className = "pill RUNNING";
   src.onmessage = function (ev) {
+    if (token !== state.session || state.runId !== runId || src !== state.source) { return; }
+    lastEventAt = Date.now();
+    retryCount = 0;
+    $("streamPill").textContent = "streaming";
+    $("streamPill").className = "pill RUNNING";
     var data;
     try { data = JSON.parse(ev.data); } catch (e) { return; }
     if (data.seq) {
@@ -551,16 +660,29 @@ function attachStream() {
     scheduleRefresh();
   };
   src.addEventListener("end", function () {
+    if (token !== state.session || state.runId !== runId || src !== state.source) { return; }
     src.close();
     state.source = null;
     $("streamPill").textContent = "closed";
     $("streamPill").className = "pill SKIPPED";
-    refreshRun().then(finishWatch);
+    refreshRun(token).then(function (detail) {
+      if (token === state.session && state.runId === runId) { finishWatch(detail); }
+    });
   });
   src.onerror = function () {
-    // EventSource auto-reconnects while OPEN/CONNECTING; only fall back to
-    // polling once the stream is definitively closed (server gone / 404).
+    if (token !== state.session || state.runId !== runId || src !== state.source) { return; }
     if (src.readyState === EventSource.CLOSED) {
+      state.source = null;
+      $("streamPill").textContent = "polling";
+      $("streamPill").className = "pill RETRYING";
+      poll();
+      return;
+    }
+    retryCount += 1;
+    $("streamPill").textContent = "reconnecting";
+    $("streamPill").className = "pill RETRYING";
+    if (retryCount >= 3 || (Date.now() - lastEventAt) >= 8000) {
+      src.close();
       state.source = null;
       $("streamPill").textContent = "polling";
       $("streamPill").className = "pill RETRYING";
@@ -613,31 +735,39 @@ $("clearFeedBtn").onclick = function () { state.liveEvents = []; renderFeed(); }
 
 function scheduleRefresh() {
   if (state.refreshPending) { return; }
+  var token = state.session;
   state.refreshPending = setTimeout(function () {
     state.refreshPending = null;
-    refreshRun();
+    if (token === state.session) { refreshRun(token); }
   }, 120);
 }
 
-function refreshRun() {
+function refreshRun(expectedToken) {
   if (!state.runId) { return Promise.resolve(null); }
-  return api("/api/runs/" + state.runId).then(function (detail) {
+  var token = expectedToken !== undefined ? expectedToken : state.session;
+  var rid = state.runId;
+  return api("/api/runs/" + rid).then(function (detail) {
+    if (token !== state.session || rid !== state.runId || !detail || detail.run_id !== rid) { return null; }
     applyDetail(detail);
     return detail;
   }).catch(function () { return null; });
 }
 
-function finishWatch() {
+function finishWatch(detail) {
   $("runBtn").disabled = false;
-  $("runHint").textContent = "运行结束：" + (state.detail ? state.detail.status : "?");
+  var st = detail ? detail.status : (state.detail ? state.detail.status : "?");
+  $("runHint").textContent = "运行结束：" + st;
   loadRuns();
 }
 
 function poll() {
-  if (state.timer) { clearTimeout(state.timer); }
+  if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+  var token = state.session;
+  var rid = state.runId;
   state.timer = setTimeout(function () {
-    if (!state.runId) { return; }
-    api("/api/runs/" + state.runId).then(function (detail) {
+    if (token !== state.session || !rid || state.runId !== rid) { return; }
+    api("/api/runs/" + rid).then(function (detail) {
+      if (token !== state.session || state.runId !== rid || !detail || detail.run_id !== rid) { return; }
       applyDetail(detail);
       var status = detail.status;
       if (status === "WAITING_APPROVAL" || status === "RUNNING" || status === "PENDING" || status === "RETRYING") {
@@ -645,17 +775,25 @@ function poll() {
       } else {
         $("runBtn").disabled = false;
         $("runHint").textContent = "运行结束：" + status;
+        loadRuns();
       }
-    }).catch(function () { $("runBtn").disabled = false; });
+    }).catch(function () {
+      if (token === state.session && state.runId === rid) { $("runBtn").disabled = false; }
+    });
   }, 700);
 }
 
 function applyDetail(detail) {
+  if (!detail || (state.runId && detail.run_id !== state.runId)) { return; }
   state.detail = detail;
   $("runBadge").textContent = "run: " + detail.run_id.slice(0, 8);
   var pill = $("runStatusPill");
   pill.textContent = detail.status;
   pill.className = "pill " + detail.status;
+  var terminal = isTerminalStatus(detail.status);
+  $("resumeBtn").disabled = terminal;
+  $("resumeBtn").title = terminal ? "终态运行不可续跑" : "";
+  if (terminal) { $("runBtn").disabled = false; }
   renderProgress();
   renderDag();
   renderGates();
@@ -663,6 +801,7 @@ function applyDetail(detail) {
   renderCompensations();
   renderNodeDetail(null);
   renderRunsActive();
+  reconcileModal();
 }
 
 function renderProgress() {
@@ -674,8 +813,11 @@ function renderProgress() {
   var fill = $("progressFill");
   var pct = nodes.length ? Math.round(done * 100 / nodes.length) : 0;
   fill.style.width = pct + "%";
-  var bad = state.detail && ["FAILED", "COMPENSATION_FAILED"].indexOf(state.detail.status) >= 0;
-  fill.className = "fill" + (bad ? " fail" : "");
+  var st = state.detail ? state.detail.status : "";
+  var cls = "fill";
+  if (["FAILED", "COMPENSATION_FAILED"].indexOf(st) >= 0) { cls = "fill fail"; }
+  else if (st === "ROLLED_BACK") { cls = "fill warn"; }
+  fill.className = cls;
 }
 
 /* ---------- 运行记录切换 ---------- */
@@ -713,14 +855,25 @@ function renderRunsActive() {
 }
 
 function selectRun(runId) {
-  if (state.timer) { clearTimeout(state.timer); state.timer = null; }
   startRun(runId);
+  var token = state.session;
   $("runHint").textContent = "载入运行 " + runId.slice(0, 8) + " …";
-  refreshRun().then(function (detail) {
-    if (!detail) { $("runHint").textContent = "运行载入失败。"; return; }
+  refreshRun(token).then(function (detail) {
+    if (token !== state.session || state.runId !== runId) { return; }
+    if (!detail) {
+      $("runHint").textContent = "运行载入失败。";
+      $("runBtn").disabled = false;
+      $("streamPill").textContent = "idle";
+      $("streamPill").className = "pill";
+      return;
+    }
     $("runHint").textContent = "运行 " + detail.run_id.slice(0, 8) + " · " + detail.status;
     if (["WAITING_APPROVAL", "RUNNING", "PENDING", "RETRYING"].indexOf(detail.status) >= 0) {
       attachStream();
+    } else {
+      $("streamPill").textContent = "closed";
+      $("streamPill").className = "pill SKIPPED";
+      $("runBtn").disabled = false;
     }
   });
 }
@@ -914,8 +1067,11 @@ function renderGates() {
 
 var modalApproval = null;
 function openModal(approval) {
-  modalApproval = approval;
+  modalApproval = Object.assign({ _runId: state.runId }, approval);
   $("modalBanner").className = "banner warn";
+  $("modalBanner").textContent = "";
+  $("modalApprove").disabled = false;
+  $("modalReject").disabled = false;
   $("modalComment").value = "";
   var info = $("modalInfo");
   clear(info);
@@ -928,6 +1084,24 @@ function openModal(approval) {
   $("modalComment").focus();
 }
 function closeModal() { $("approveOverlay").classList.remove("show"); modalApproval = null; }
+function reconcileModal() {
+  if (!modalApproval || !state.detail || modalApproval._conflicted) { return; }
+  var detail = state.detail;
+  if (detail.run_id !== modalApproval._runId || isTerminalStatus(detail.status)) {
+    closeModal();
+    toast("运行已结束或已切换，审批弹窗已自动关闭。", false);
+    return;
+  }
+  var approvals = detail.approvals || [];
+  var found = null;
+  for (var i = 0; i < approvals.length; i++) {
+    if (approvals[i].approval_id === modalApproval.approval_id) { found = approvals[i]; break; }
+  }
+  if (!found || found.status !== "PENDING") {
+    closeModal();
+    toast("该审批已被裁决或取消，已刷新最新状态。", false);
+  }
+}
 $("modalClose").onclick = closeModal;
 $("approveOverlay").onclick = function (ev) { if (ev.target === this) { closeModal(); } };
 document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") { closeModal(); } });
@@ -936,27 +1110,35 @@ $("modalReject").onclick = function () { decide(modalApproval, "REJECTED"); };
 
 function decide(approval, decision) {
   if (!approval) { return; }
+  var targetRunId = approval._runId || state.runId;
   var banner = $("modalBanner");
   banner.className = "banner warn";
   var btns = [$("modalApprove"), $("modalReject")];
   btns.forEach(function (b) { b.disabled = true; });
-  api("/api/runs/" + state.runId + "/approvals/" + approval.approval_id, {
+  api("/api/runs/" + targetRunId + "/approvals/" + approval.approval_id, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ decision: decision, actor: "console", comment: $("modalComment").value || "decided from the console" })
   }).then(function (data) {
     btns.forEach(function (b) { b.disabled = false; });
     closeModal();
-    applyDetail(data.run);
-    if (!state.source) { attachStream(); }
+    if (state.runId === targetRunId) {
+      applyDetail(data.run);
+      if (!state.source) { attachStream(); }
+    }
     toast("审批已" + (decision === "APPROVED" ? "批准" : "驳回") + "，运行继续推进。");
   }).catch(function (err) {
-    btns.forEach(function (b) { b.disabled = false; });
-    if (/409/.test(err.message)) {
+    if (err.status === 409) {
+      approval._conflicted = true;
+      btns.forEach(function (b) { b.disabled = true; });
       banner.textContent = "该审批已被其他坐席先行裁决（409），正在刷新最新状态。";
       banner.className = "banner warn show";
       refreshRun();
+    } else if (err.status === 404) {
+      btns.forEach(function (b) { b.disabled = false; });
+      toast("审批失败：该审批不存在或不属于当前运行", true);
     } else {
+      btns.forEach(function (b) { b.disabled = false; });
       toast("审批失败：" + err.message, true);
     }
   });
@@ -1026,13 +1208,41 @@ function loadBenchmark() {
 }
 
 $("runBtn").onclick = runWorkflow;
-$("refreshBtn").onclick = function () { loadHealth(); loadTemplates(); loadBenchmark(); loadRuns(); };
+$("refreshBtn").onclick = function () {
+  if (state.refreshing) { return; }
+  state.refreshing = true;
+  $("refreshBtn").disabled = true;
+  Promise.all([loadHealth(), loadTemplates(true), loadBenchmark(), loadRuns()]).then(function () {
+    state.refreshing = false;
+    $("refreshBtn").disabled = false;
+  }, function () {
+    state.refreshing = false;
+    $("refreshBtn").disabled = false;
+  });
+};
 $("resumeBtn").onclick = function () {
   if (!state.runId) { return; }
+  if (state.detail && isTerminalStatus(state.detail.status)) {
+    var msg = "该运行已处于终态（" + state.detail.status + "），无法断点续跑";
+    $("runHint").textContent = "续跑失败：" + msg;
+    toast("续跑失败：" + msg, true);
+    return;
+  }
   api("/api/runs/" + state.runId + "/resume", { method: "POST" }).then(function (data) {
     applyDetail(data.run);
     if (!state.source) { attachStream(); }
-  }).catch(function (err) { $("runHint").textContent = "续跑失败：" + err.message; toast("续跑失败：" + err.message, true); });
+  }).catch(function (err) {
+    var msg = err.status === 409
+      ? ("该运行已处于终态" + (state.detail ? "（" + state.detail.status + "）" : "") + "，无法断点续跑")
+      : err.message;
+    if (err.status === 409) {
+      $("resumeBtn").disabled = true;
+      $("resumeBtn").title = "终态运行不可续跑";
+      refreshRun();
+    }
+    $("runHint").textContent = "续跑失败：" + msg;
+    toast("续跑失败：" + msg, true);
+  });
 };
 
 loadHealth();
