@@ -6,7 +6,22 @@
 
 > 多 Agent 工作流编排与动作执行引擎 —— 面向「企业研发发布变更与故障自动止损」的可落地编排内核。
 >
-> 关键词：**DAG 编排 / 可靠动作执行 / Saga 补偿回滚 / 人机审批门禁 / 幂等与断点续跑 / SSE 事件流**
+> 关键词：**DAG 编排 / 可靠动作执行 / Saga 补偿回滚 / 人机审批门禁 / 幂等与断点续跑 / SSE 事件流 / Docker + Redis 缓存**
+
+## 30 秒验证表（能力 ↔ 证据文件 ↔ 复算命令）
+
+**144 项测试 · 4 道验收门 · CI 覆盖 Python 3.11/3.12/3.13 + Redis 7 · 三路并发压测 + 冷/热缓存对照**
+
+| 能力 | 证据文件 | 一条命令复算 |
+|---|---|---|
+| 144 项测试 + 4 道验收门 | `tests/`、`acceptance.py` | `python -m pytest -q` / `python acceptance.py` |
+| 评测负控：关掉任一护栏必须翻红 | `eval/ablation.py` | `python -m eval.ablation` |
+| 121 例离线确定性 benchmark | `eval/`、`.github/workflows/ci.yml` | `python -m eval.run_benchmark` |
+| Saga 逆序补偿 + 幂等租约 CAS + 审批单赢家 | `engine/`、`tests/test_idempotency_concurrency.py` | `python -m pytest tests/test_idempotency_concurrency.py -v` |
+| Docker 容器化 + Redis LLM 缓存（fail-open） | `Dockerfile`、`docker-compose.yml`、`engine/cache.py`、`tests/test_cache.py` | `python -m pytest tests/test_cache.py -v` / `docker compose up` |
+| 事件级 SSE + 202 异步 + 并发/冷热压测 | `api/main.py`、`benchmarks/concurrency_load_bench.py` → `docs/evaluation/concurrency_load_report.json` | `python benchmarks/concurrency_load_bench.py` |
+
+> **边界与未做**：本地默认使用 mock 后端 + 本地 uvicorn 演示闭环，**无生产流量或真实企业客户**；当前已实现事件级 SSE，**未实现 LLM token 级流式输出**；本地无 Docker Desktop 时冷/热缓存压测自动回退至进程内后端并如实标注 `cache_backend`。完整复算命令见 [REPRODUCE.md](REPRODUCE.md)。
 
 本项目不是又一套客服 RAG 或 Text-to-SQL 演示。它解决的是一个更硬的问题：
 **当一次变更发布由多个 Agent 协同触发、其中几步会产生真实副作用、且中途可能失败时，

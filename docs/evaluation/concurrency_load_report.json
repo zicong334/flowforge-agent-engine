@@ -1,10 +1,10 @@
 {
   "project": "FlowForge Agent Engine",
-  "git_sha": "a1733503dc0bba39a5a213803f13749cb0bb8ed8",
+  "git_sha": "5f4c9ad469a26190115dd88512ccbf41e1251f60",
   "python": "3.13.15",
   "provider": "offline mock",
   "seed": 20261210,
-  "started_at": "2026-12-10T13:11:59+00:00",
+  "started_at": "2026-12-11T04:26:24+00:00",
   "waves": [
     {
       "name": "wave_a_sse_50_readers",
@@ -16,38 +16,38 @@
       "all_seq_monotonic_from_first": true,
       "events_per_reader_min": 27,
       "connect_ms": {
-        "p50": 77.57,
-        "p95": 198.21,
-        "p99": 207.6,
-        "max": 207.6,
+        "p50": 73.26,
+        "p95": 110.88,
+        "p99": 114.01,
+        "max": 114.01,
         "n": 50
       },
       "total_ms": {
-        "p50": 402.33,
-        "p95": 414.74,
-        "p99": 454.85,
-        "max": 454.85,
+        "p50": 273.82,
+        "p95": 284.3,
+        "p99": 294.76,
+        "max": 294.76,
         "n": 50
       },
-      "wall_s": 0.479,
+      "wall_s": 0.335,
       "final_run_status": "SUCCEEDED"
     },
     {
       "name": "wave_b_approval_30_race",
       "concurrency": 30,
       "winners": 1,
-      "winning_decision": "APPROVED",
+      "winning_decision": "REJECTED",
       "conflicts_409": 29,
       "unexpected": [],
-      "final_run_status": "SUCCEEDED",
+      "final_run_status": "ROLLED_BACK",
       "latency_ms": {
-        "p50": 55.17,
-        "p95": 64.26,
-        "p99": 65.37,
-        "max": 65.37,
+        "p50": 163.13,
+        "p95": 245.77,
+        "p99": 247.09,
+        "max": 247.09,
         "n": 30
       },
-      "wall_s": 0.082
+      "wall_s": 0.28
     },
     {
       "name": "wave_c_same_key_replay_50",
@@ -58,20 +58,49 @@
       "unique_keys": 1,
       "ledger_rows": 1,
       "latency_ms": {
-        "p50": 239.21,
-        "p95": 782.29,
-        "p99": 997.29,
-        "max": 997.29,
+        "p50": 220.46,
+        "p95": 665.81,
+        "p99": 886.16,
+        "max": 886.16,
         "n": 50
       },
-      "wall_s": 1.099
+      "wall_s": 0.996
+    },
+    {
+      "name": "wave_d_cache_cold_warm",
+      "cases": 121,
+      "cache_backend": "in-memory-fallback",
+      "cold_hits": 0,
+      "cold_misses": 121,
+      "cold_ms": {
+        "p50": 15.53,
+        "p95": 16.19,
+        "p99": 16.67,
+        "max": 18.78,
+        "n": 121
+      },
+      "cold_wall_s": 1.882,
+      "warm_hits": 121,
+      "warm_misses": 0,
+      "warm_hit_rate": 1.0,
+      "warm_ms": {
+        "p50": 0.02,
+        "p95": 0.03,
+        "p99": 0.07,
+        "max": 0.16,
+        "n": 121
+      },
+      "warm_wall_s": 0.004,
+      "wall_diff_s": 1.878,
+      "wall_s": 1.886
     }
   ],
   "invariants": {
     "sse_all_readers_completed": true,
     "approval_single_winner": true,
-    "replay_one_execution_one_row": true
+    "replay_one_execution_one_row": true,
+    "cache_warm_hits_all": true
   },
   "passed": true,
-  "finished_at": "2026-12-10T13:12:07+00:00"
+  "finished_at": "2026-12-11T04:26:30+00:00"
 }

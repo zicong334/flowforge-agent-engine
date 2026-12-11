@@ -11,6 +11,16 @@ jobs:
     name: pytest + benchmark + ablation (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +42,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Test suite (concurrency + red-team included)
+      - name: Test suite (concurrency + red-team + cache included)
+        env:
+          REDIS_URL: redis://127.0.0.1:6379/0
         run: python -m pytest
 
       - name: Eval set is in sync with its generator

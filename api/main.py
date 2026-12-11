@@ -229,6 +229,11 @@ def _detail(run_id: str) -> Dict[str, Any]:
 @app.get("/health")
 def health() -> Dict[str, Any]:
     provider = getattr(engine.provider, "name", "unknown")
+    cache_stats = (
+        engine.provider.stats()
+        if hasattr(engine.provider, "stats")
+        else {"cache_hits": 0, "cache_misses": 0, "cache_backend": "disabled"}
+    )
     return {
         "status": "ok",
         "provider": provider,
@@ -237,6 +242,9 @@ def health() -> Dict[str, Any]:
         "tables": engine.store.table_names(),
         "actions": engine.registry.names(),
         "templates": engine.template_ids(),
+        "cache_hits": cache_stats.get("cache_hits", 0),
+        "cache_misses": cache_stats.get("cache_misses", 0),
+        "cache_backend": cache_stats.get("cache_backend", "disabled"),
     }
 
 

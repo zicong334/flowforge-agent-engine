@@ -336,6 +336,103 @@ def wave_c_idempotency_replay() -> Dict[str, Any]:
     }
 
 
+class _InMemoryCacheBackend:
+    def __init__(self) -> None:
+        self._store: Dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def get(self, key: str) -> str | None:
+        with self._lock:
+            return self._store.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        with self._lock:
+            self._store[key] = value
+        return True
+
+
+def wave_d_cache_cold_warm() -> Dict[str, Any]:
+    import asyncio
+
+    from engine.cache import CachedProvider
+    from llm.mock import DeterministicMockProvider
+
+    cases_path = ROOT / "data" / "eval" / "workflow_cases.jsonl"
+    cases = [
+        json.loads(line)
+        for line in cases_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+    backend_name = "in-memory-fallback"
+    client: Any = _InMemoryCacheBackend()
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    if redis_url:
+        try:
+            import redis
+
+            live = redis.Redis.from_url(redis_url, decode_responses=True, socket_timeout=1.0)
+            live.ping()
+            client = live
+            backend_name = "redis"
+        except Exception:
+            pass
+
+    prefix = f"flowforge:bench:{SEED}:{int(time.time() * 1000)}:"
+    provider = CachedProvider(
+        DeterministicMockProvider(latency_ms=2.0),
+        client=client,
+        ttl=600,
+        prefix=prefix,
+        backend_name=backend_name,
+    )
+
+    async def run_pass() -> List[float]:
+        latencies: List[float] = []
+        for idx, case in enumerate(cases):
+            cid = str(case.get("id") or f"case-{idx}")
+            prompt = f"case={cid} workflow={case.get('workflow_id', '')} inputs={json.dumps(case.get('inputs', {}), sort_keys=True)}"
+            t0 = time.perf_counter()
+            await provider.complete(
+                prompt,
+                role="planner",
+                schema="planner_plan",
+                context={"goal": f"benchmark case {cid}"},
+            )
+            latencies.append((time.perf_counter() - t0) * 1000.0)
+        return latencies
+
+    t_cold0 = time.perf_counter()
+    cold_lat = asyncio.run(run_pass())
+    cold_wall = round(time.perf_counter() - t_cold0, 3)
+    cold_hits = provider.hits
+    cold_misses = provider.misses
+
+    t_warm0 = time.perf_counter()
+    warm_lat = asyncio.run(run_pass())
+    warm_wall = round(time.perf_counter() - t_warm0, 3)
+    warm_hits = provider.hits - cold_hits
+    warm_misses = provider.misses - cold_misses
+    n_cases = len(cases)
+
+    return {
+        "name": "wave_d_cache_cold_warm",
+        "cases": n_cases,
+        "cache_backend": backend_name,
+        "cold_hits": cold_hits,
+        "cold_misses": cold_misses,
+        "cold_ms": _latency_stats(cold_lat),
+        "cold_wall_s": cold_wall,
+        "warm_hits": warm_hits,
+        "warm_misses": warm_misses,
+        "warm_hit_rate": round(warm_hits / n_cases, 4) if n_cases else 0.0,
+        "warm_ms": _latency_stats(warm_lat),
+        "warm_wall_s": warm_wall,
+        "wall_diff_s": round(cold_wall - warm_wall, 3),
+        "wall_s": round(cold_wall + warm_wall, 3),
+    }
+
+
 def main() -> int:
     import httpx
 
@@ -368,6 +465,8 @@ def main() -> int:
         shutil.rmtree(tmpdir, ignore_errors=True)
     wc = wave_c_idempotency_replay()
     report["waves"].append(wc)
+    wd = wave_d_cache_cold_warm()
+    report["waves"].append(wd)
 
     invariants = {
         "sse_all_readers_completed": wa["readers_ok"] == N_SSE
@@ -380,6 +479,7 @@ def main() -> int:
         and wc["deduplicated_threads"] == N_REPLAY - 1
         and wc["ledger_rows"] == 1
         and wc["unique_keys"] == 1,
+        "cache_warm_hits_all": wd["cold_hits"] == 0 and wd["warm_hit_rate"] == 1.0,
     }
     report["invariants"] = invariants
     report["passed"] = all(invariants.values())

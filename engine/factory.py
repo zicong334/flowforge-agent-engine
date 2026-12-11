@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from actions.faults import FaultInjector
 from actions.mock_service import MockDeployService
 from actions.registry import ActionRegistry, build_default_registry
+from engine.cache import CachedProvider
 from engine.dsl import Workflow, load_workflow
 from engine.runner import WorkflowRunner
 from engine.store import Store
@@ -32,23 +33,30 @@ def build_provider(kind: str = "auto", **kwargs: Any) -> LLMProvider:
     """Pick the LLM backend: mock (offline) or the OpenAI-compatible client."""
     kind = (kind or "auto").lower()
     if kind == "mock":
-        return DeterministicMockProvider(**kwargs)
-    if kind == "real":
+        provider: LLMProvider = DeterministicMockProvider(**kwargs)
+    elif kind == "real":
         candidate = OpenAICompatibleProvider()
         if not candidate.api_key:
             raise RuntimeError(
                 "no API key found - set FLOWFORGE_API_KEY (or LLM_API_KEY / DEEPSEEK_API_KEY), "
                 "or use the offline mock provider"
             )
-        return candidate
-    if kind == "auto":
+        provider = candidate
+    elif kind == "auto":
         candidate = OpenAICompatibleProvider()
         if candidate.api_key:
             if os.getenv("LLM_FALLBACK_API_KEY"):
-                return ChainedProvider.from_env()
-            return candidate
-        return DeterministicMockProvider()
-    raise ValueError(f"unknown provider kind: {kind}")
+                provider = ChainedProvider.from_env()
+            else:
+                provider = candidate
+        else:
+            provider = DeterministicMockProvider()
+    else:
+        raise ValueError(f"unknown provider kind: {kind}")
+
+    if os.getenv("REDIS_URL", "").strip():
+        return CachedProvider.from_env(provider)
+    return provider
 
 
 @dataclass
